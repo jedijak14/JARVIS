@@ -367,6 +367,9 @@
     busy: null, loginId: null, status: '', timer: null, mode: 'signin', key: null, keyBusy: null,
     version: null, // 'classic' | 'live' once picked here; until then the saved voice mode
     ver: () => ai.version ?? (state?.voiceMode === 'live' ? 'live' : 'classic'),
+    // What a Live call runs on: 'local' (the voice and model set up here) or 'gemini' (Gemini Live, needs its key).
+    enginePicked: null,
+    engine: () => ai.enginePicked ?? (state?.liveEngine === 'gemini' ? 'gemini' : 'local'),
     // Live speaks with the Gemini key: its own voice key or the AI's Gemini key, either counts.
     geminiOn: () => !!state?.geminiKey || !!(state?.apikey ?? []).find((p) => p.id === 'gemini')?.connected,
     ready: () => (ai.ver() === 'live' ? ai.geminiOn() : !!state?.connected),
@@ -383,7 +386,25 @@
         return b;
       }));
       if (kept) $('ai-version').querySelector('[aria-checked="true"]')?.focus();
-      $('ai-lead').textContent = live ? (ai.geminiOn() ? "Live talks through Gemini. Your Gemini key is connected, you're set." : 'Live talks through Gemini. Paste a Gemini API key, it is free to get.')
+      // A Live call runs on this voice (the model and voice picked here, any provider, no extra key) or on Gemini Live
+      // (a Gemini key). Both are hands-free; the pick is saved as the Live engine (ob_liveengine).
+      const engine = ai.engine();
+      $('ai-live-engine').hidden = !live;
+      $('ai-engine-lead').hidden = !live;
+      if (live) {
+        $('ai-live-engine').replaceChildren(...[['local', 'This voice', 'Any model, any voice, no extra key'], ['gemini', 'Gemini Live', 'Speech to speech, needs a Gemini key']].map(([id, name, sub]) => {
+          const checked = engine === id;
+          const b = el('button', { className: 'px prov', type: 'button', role: 'radio', tabIndex: checked ? 0 : -1 },
+            el('span', { textContent: name }), led(checked ? 'on' : ''), el('small', { textContent: sub }));
+          b.setAttribute('aria-checked', String(checked));
+          b.onclick = () => ai.pickEngine(id);
+          return b;
+        }));
+        $('ai-engine-lead').textContent = engine === 'gemini'
+          ? (ai.geminiOn() ? 'Gemini Live talks through Gemini. Your Gemini key is connected, you\'re set.' : 'Gemini Live talks through Gemini. Paste a Gemini API key, it is free to get.')
+          : 'A hands-free call on the voice you set up: I hear you, answer out loud, and the mic opens again by itself. Works with any model you connect here.';
+      }
+      $('ai-lead').textContent = live ? (engine === 'gemini' ? '' : 'Live is hands-free: talk and I answer out loud. Next, pick your voice.')
         : ai.mode === 'key' ? 'Pick where your key is from, then paste it.' : "Sign in with an AI account you have. Using GG Coder? You're already in.";
       $('providers').hidden = live || ai.mode !== 'signin';
       $('key-providers').hidden = live || ai.mode !== 'key';
@@ -440,11 +461,23 @@
     },
     pickVersion(id) {
       if (ai.version === id) return;
-      ai.version = id; ai.mode = 'signin'; ai.key = id === 'live' ? 'gemini' : null;
+      ai.version = id; ai.mode = 'signin';
+      ai.key = id === 'live' && ai.engine() === 'gemini' ? 'gemini' : null;
       $('login-error').hidden = true;
       send({ type: 'ob_voicemode', mode: id });
       quip(id === 'live' ? 'Ooh, real-time talk!' : 'Classic it is', 2.4);
       ai.render();
+    },
+    pickEngine(id) {
+      if (ai.enginePicked === id) return;
+      ai.enginePicked = id;
+      // Gemini Live needs its key: that field opens with the pick. This voice needs none.
+      ai.key = id === 'gemini' ? 'gemini' : null;
+      $('login-error').hidden = true;
+      send({ type: 'ob_liveengine', engine: id });
+      quip(id === 'gemini' ? 'Gemini Live it is!' : 'My own voice, hands-free!', 2.4);
+      ai.render();
+      if (id === 'gemini') $('key-input').focus();
     },
     // What the waiting card says: Claude's download progress, else how to get out of it.
     waitText() {
@@ -912,7 +945,7 @@
     },
   };
 
-  for (const id of ['chords', 'write-chords', 'looks', 'sizes', 'ai-version']) $(id).addEventListener('keydown', (e) => {
+  for (const id of ['chords', 'write-chords', 'looks', 'sizes', 'ai-version', 'ai-live-engine']) $(id).addEventListener('keydown', (e) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault();
     const btns = [...$(id).children], i = btns.findIndex((b) => b.getAttribute('aria-checked') === 'true');

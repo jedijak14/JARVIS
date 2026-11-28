@@ -133,6 +133,18 @@ show       ⌃ + ⌥ + S    Ctrl + Shift + S
 - The Model page's *Scan* finds local servers already running (Ollama, LM Studio, llama.cpp), models already on disk
   and the speech engines on this computer, and offers each one.
 
+### Live: hands-free, on your own voice
+
+Live is a conversation: talk, get an answer out loud, and the mic opens again by itself, so you never press a key
+between turns. It runs on what you already set up, and there are two ways to do it (Speaking page, or the setup guide):
+
+- **This voice** (default): your own model and your own voice. What you say goes through the same brain, tools and
+  memory as Classic, and the answer is read out in whichever voice you picked above (Kokoro works offline). Any
+  provider, any key, no Gemini Live quota.
+- **Gemini Live**: speech to speech over one connection in one of Gemini's 30 voices. Needs a Gemini API key.
+
+Tap `⌃⌥` (Ctrl + Alt on Windows) to talk, and again to talk over the answer. Esc hangs up.
+
 ## Safety
 
 Risky things start off. Defaults:

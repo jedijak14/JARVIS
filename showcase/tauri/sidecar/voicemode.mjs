@@ -23,3 +23,19 @@ export function setLiveVoice(config, voice, voices) {
   config.liveVoice = voice;
   return true;
 }
+
+// What a Live call runs on (config.liveEngine). 'local' is the pipeline they already have, hands-free: any provider,
+// the voice they picked, no second key. 'gemini' is a Gemini Live call: speech to speech in one of Gemini's own voices,
+// which needs a Gemini key. Anything else (never set, a hand-edit) is Local: it is the one that always works.
+export const LIVE_ENGINES = ['local', 'gemini'];
+export const DEFAULT_LIVE_ENGINE = 'local';
+export const LIVE_ENGINE_WHY = {
+  local: 'Hands-free on the brain and the voice you already set up: any model, any voice (Kokoro works offline), and it keeps the tools, memory and files Classic has. No second key.',
+  gemini: 'A Gemini Live call: speech to speech over one connection, in one of Gemini\'s 30 voices. Needs a Gemini key, and it listens and answers on its own instead of through your usual model.',
+};
+export const liveEngineOf = (config) => (config?.liveEngine === 'gemini' ? 'gemini' : DEFAULT_LIVE_ENGINE);
+export function setLiveEngine(config, engine) {
+  if (!LIVE_ENGINES.includes(engine)) return false;
+  config.liveEngine = engine;
+  return true;
+}

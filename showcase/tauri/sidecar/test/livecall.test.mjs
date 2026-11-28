@@ -327,9 +327,10 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.equal(await lookAtArea(call, {}, io), false);
   assert.equal(frames(t.calls[0]).length, 1, 'no area, no look');
   call.hangUp('tap');
-  // sidekick.mjs routes the helper's live_look there, only in Live.
+  // sidekick.mjs routes the helper's live_look there, only in Live and only in a Gemini call (a local call takes a look
+  // as a normal request, through its own brain).
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  assert.match(src, /m\.type === 'live_look'\) \{ if \(voiceModeOf\(config\) === 'live'\) lookAtArea\(liveCall, m\.area,/);
+  assert.match(src, /m\.type === 'live_look'\) \{ if \(voiceModeOf\(config\) === 'live' && !inLocalCall\(\)\) lookAtArea\(callKind\(\), m\.area,/);
   // A Classic reply still streaming or speaking is stopped before the circle opens a call, like a plain tap does.
   assert.match(src, /m\.type === 'live_look'\)[^\n]*quiet: \(\) => \{ interruptQuietly\('live'\); speech\.stop\(\); \}/);
 }
@@ -347,12 +348,14 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   call.hangUp('tap');
 }
 
-{ // sidekick.mjs: in Live the crop goes through liveCall.look and skips the Classic listen/ask; Escape returns before it.
+{ // sidekick.mjs: in Live (a Gemini call) the crop goes through the call's look and skips the Classic listen/ask;
+  // Escape returns before it. A local call takes the crop with their next words instead.
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   const fn = src.slice(src.indexOf('async function areaSnap()'), src.indexOf('let snapping = false'));
-  assert.match(fn, /if \(res\.cancelled\) return;[^]*voiceModeOf\(config\) === 'live'[^]*liveCall\.look\(/);
-  assert.match(fn, /voiceModeOf\(config\) === 'live'\) \{[^]*if \(!liveCall\.open\) \{ interruptQuietly\('live'\); speech\.stop\(\); \}[^]*liveCall\.look\(/,
+  assert.match(fn, /if \(res\.cancelled\) return;[^]*liveEngineOf\(config\) === 'gemini'[^]*geminiCall\.look\(/);
+  assert.match(fn, /liveEngineOf\(config\) === 'gemini'\) \{[^]*if \(!geminiCall\.open\) \{ interruptQuietly\('live'\); speech\.stop\(\); \}[^]*geminiCall\.look\(/,
     'a crop that opens a call stops a Classic reply first');
+  assert.match(fn, /if \(inLocalCall\(\)\) \{[^]*send\(\{ type: 'listen'/, 'a local call keeps listening for the words that go with it');
 }
 
 { // A fresh sidecar (respawned mid-call) has no call: hangUp says so and sends nothing, so sidekick.mjs must tell the overlay.
@@ -365,15 +368,15 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
 { // sidekick.mjs wires it up: a mode switch, sleep and quit hang up; the helper hears the mode with its settings.
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   const menuBranch = src.slice(src.indexOf('function switchVoiceMode(mode)'), src.indexOf('function switchVoiceMode(mode)') + 400);
-  assert.match(menuBranch, /liveCall\.hangUp\('switch'\)[^]*saveConfig\(\)/, 'hangs up before saving the new mode');
+  assert.match(menuBranch, /localCall\.hangUp\('switch'\); geminiCall\.hangUp\('switch'\)[^]*saveConfig\(\)/, 'hangs up before saving the new mode');
   assert.match(menuBranch, /voiceConfig\(\)/);
-  assert.match(src, /m\.type === 'system_sleep'\) liveCall\.hangUp\('sleep'\)/);
-  assert.match(src, /\.on\('close', \(\) => \{[^]{0,200}liveCall\.hangUp\('quit'\)/);
+  assert.match(src, /m\.type === 'system_sleep'\) \{ localCall\.hangUp\('sleep'\); geminiCall\.hangUp\('sleep'\); \}/);
+  assert.match(src, /localCall\.hangUp\('quit'\); geminiCall\.hangUp\('quit'\)/);
   assert.match(src, /type: 'voice_config',[^\n]*live: voiceModeOf\(config\) === 'live'/);
-  assert.match(src, /m\.type === 'live_toggle'\) \{ if \(voiceModeOf\(config\) === 'live'\)/, 'a tap only calls in Live mode');
+  assert.match(src, /m\.type === 'live_toggle'\) \{ const c = callKind\(\); if \(voiceModeOf\(config\) === 'live'\)/, 'a tap only calls in Live mode');
   // "Hey Jarvis" in Live (wake word on): the helper reports live_wake, which opens a call like a tap when none is
   // open (and her last words have played out: wakeOk), and is ignored during one (never a hang-up).
-  assert.match(src, /m\.type === 'live_wake'\) \{ if \(voiceModeOf\(config\) === 'live' && liveCall\.wakeOk\(\)\) \{ interruptQuietly\('live'\); speech\.stop\(\); liveCall\.toggle\(\)/, 'the wake word opens a Live call, never hangs one up');
+  assert.match(src, /m\.type === 'live_wake'\) \{ const c = callKind\(\); if \(voiceModeOf\(config\) === 'live' && c\.wakeOk\(\) && liveReady\(\)\) \{ interruptQuietly\('live'\); speech\.stop\(\); c\.toggle\(\)/, 'the wake word opens a Live call, never hangs one up');
   const swift = fs.readFileSync(new URL('../../src-tauri/voice/main.swift', import.meta.url), 'utf8');
   assert.match(swift, /private func wakeAllowed[^]{0,300}!\(liveMode && liveWanted\)/, 'the helper listens for the wake word in Live while no call has the mic');
   assert.doesNotMatch(swift.slice(swift.indexOf('private func wakeAllowed'), swift.indexOf('private func startWake')), /&& !liveMode &&/, 'not only in Classic');
@@ -381,10 +384,11 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(swift, /func setLiveCapture[^]{0,200}if phase == \.wake \{ stopWake\(\) \}/, "the call's mic takes over from wake listening");
   const voiceRs = fs.readFileSync(new URL('../../src-tauri/src/voice.rs', import.meta.url), 'utf8');
   assert.match(voiceRs, /Some\("live_wake"\) => Some\(json!\(\{ "type": "live_wake" \}\)\)/, 'Rust passes live_wake on to the sidecar');
-  assert.match(src, /m\.type === 'live_hangup'\) \{ if \(!liveCall\.hangUp\(m\.via === 'esc' \? 'esc' : 'tap'\)\) ui\(\{ kind: 'live', state: 'closed' \}\); \}/,
+  assert.match(src, /m\.type === 'live_hangup'\) \{ if \(!\(localCall\.hangUp\(m\.via === 'esc' \? 'esc' : 'tap'\) \| geminiCall\.hangUp\(m\.via === 'esc' \? 'esc' : 'tap'\)\)\) ui\(\{ kind: 'live', state: 'closed' \}\); \}/,
     "the overlay's Esc hangs up through the same path, and with no call left (a respawned sidecar) it still tells the overlay the call is closed so Esc is let go");
-  // Live mode starts the helper even with Classic talking off (macOS: the only helper with a Live mic).
-  assert.match(src, /const liveTalk = \(\) => MAC && voiceModeOf\(config\) === 'live';/);
+  // A Gemini call starts the helper even with Classic talking off (macOS: the only helper with a Live mic); a local
+  // call runs the helper's usual takes instead (its words are the call's turns), so it needs talking on as Classic does.
+  assert.match(src, /const liveTalk = \(\) => MAC && voiceModeOf\(config\) === 'live' && liveEngineOf\(config\) === 'gemini';/);
   assert.match(src, /type: 'voice_config', enabled: VOICE_OK && \(liveTalk\(\) \|\| \(config\.voice && voiceReady\(\)\)\),/);
   // One source for the helper's live mode: voice_config. A restarted helper is sent the whole config again.
   assert.match(src, /m\.type === 'voice_ready'\) \{[^\n]*voiceConfig\(\);/);
@@ -402,7 +406,9 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   // One path starts a request in both modes: Classic per message, Live per turn of theirs in the call.
   assert.match(src, /const startRequest = \(\) => \(requestNo = nextTurn\(\)\);/);
   assert.match(src, /const turn = startRequest\(\);/, 'Classic starts its request through it');
-  assert.match(src.slice(src.indexOf('const liveCall = createLiveCall(')), /^[^]{0,900}newTurn: startRequest,/, 'Live starts each turn through it');
+  for (const which of ['const localCall = createLiveCall(', 'const geminiCall = createLiveCall(']) {
+    assert.match(src.slice(src.indexOf(which)), /^[^]{0,900}newTurn: startRequest,/, `${which.includes('gemini') ? 'a Gemini' : 'a local'} call starts each turn through it`);
+  }
 }
 
 { // "Hey Jarvis" right after a hang-up doesn't open a new call while her last words may still be coming out of the
@@ -445,7 +451,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   // sidekick.mjs: the helper's live_open (a highlight hold) opens the call only in Live, with the same quiet; the
   // talk chord is a plain tap again, and the highlight release still arrives as live_look.
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  assert.match(src, /m\.type === 'live_open'\) \{ if \(voiceModeOf\(config\) === 'live'\) openForHighlight\(liveCall, \{ quiet: \(\) => \{ interruptQuietly\('live'\); speech\.stop\(\); \} \}\)/);
+  assert.match(src, /m\.type === 'live_open'\) \{ const c = callKind\(\); if \(voiceModeOf\(config\) === 'live' && liveReady\(\)\) openForHighlight\(c, \{ quiet: \(\) => \{ interruptQuietly\('live'\); speech\.stop\(\); \} \}\)/);
   const rust = fs.readFileSync(new URL('../../src-tauri/src/voice.rs', import.meta.url), 'utf8');
   assert.match(rust, /Some\("live_open"\) => Some\(json!\(\{ "type": "live_open" \}\)\)/, 'the shell passes live_open straight to the sidecar');
 }
@@ -468,7 +474,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   await p;
   assert.equal(call.open, false, 'a cancel while connecting leaves no call');
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  assert.match(src, /m\.type === 'live_cancel'\) cancelHighlightOpen\(liveCall\)/);
+  assert.match(src, /m\.type === 'live_cancel'\) cancelHighlightOpen\(callKind\(\)\)/);
   const rust = fs.readFileSync(new URL('../../src-tauri/src/voice.rs', import.meta.url), 'utf8');
   assert.match(rust, /Some\("live_cancel"\) => Some\(json!\(\{ "type": "live_cancel" \}\)\)/, 'the shell passes live_cancel straight to the sidecar');
 }

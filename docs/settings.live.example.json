@@ -1,5 +1,6 @@
 {
   "voiceMode": "live",
+  "liveEngine": "local",
   "liveModel": "gemini-3.8-live",
   "liveVoice": "Charon",
   "allowActions": false,
