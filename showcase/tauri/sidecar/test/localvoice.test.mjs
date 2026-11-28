@@ -79,9 +79,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(sizeLabel(184_000_000), '184 MB');
 
   const dir = path.join(tmp, 'cache');
-  assert.equal(cacheDir({ XDG_CACHE_HOME: '/x' }), '/x/huggingface/hub/models--onnx-community--Kokoro-82M-v1.0-ONNX');
-  assert.equal(cacheDir({ HF_HOME: '/h/.cache/huggingface' }), '/h/.cache/huggingface/models--onnx-community--Kokoro-82M-v1.0-ONNX', 'HF_HOME is the cache root itself');
-  assert.equal(cacheDir({ HUGGINGFACE_HUB_CACHE: '/c/hub' }), '/c/hub/models--onnx-community--Kokoro-82M-v1.0-ONNX');
+  // Compared as paths, not strings: path.join gives backslashes on Windows.
+  const REPO = 'models--onnx-community--Kokoro-82M-v1.0-ONNX';
+  assert.equal(cacheDir({ XDG_CACHE_HOME: '/x' }), path.join('/x', 'huggingface', 'hub', REPO));
+  assert.equal(cacheDir({ HF_HOME: '/h/.cache/huggingface' }), path.join('/h/.cache/huggingface', REPO), 'HF_HOME is the cache root itself');
+  assert.equal(cacheDir({ HUGGINGFACE_HUB_CACHE: '/c/hub' }), path.join('/c/hub', REPO));
   assert.equal(modelCached(dir).ok, false, 'nothing downloaded yet');
   // A snapshot folder with a big weights file is a downloaded model.
   const snap = path.join(dir, 'snapshots', 'abc', 'onnx');
