@@ -1,8 +1,11 @@
-// Speaks replies with Fish Audio, Gemini or VoiceStudio (the user's pick) and hands the audio to the overlay
-// ({ kind: 'speech' } messages).
+// Speaks replies with Fish Audio, Gemini, VoiceStudio, Kokoro or eSpeak NG (the user's pick) and hands the audio to
+// the overlay ({ kind: 'speech' } messages).
+// - Kokoro (kokoro.mjs, kokoro-engine.mjs) and eSpeak NG (audio.mjs) run on this computer for free, which is why
+//   Kokoro is the one Jarvis recommends: no key, nothing sent anywhere, and voices for 8 languages.
 // - VoiceStudio is the VoiceStudio app on this computer (voicestudio.mjs): no key, its selected engine, the user's saved
 //   VoiceStudio voice. A reply that fails there is reported and stays text; it never falls back to a paid service.
-//   Beats aren't made in it (each one would hold up the GPU for seconds), so its replies have none.
+//   Beats aren't made in it (each one would hold up the GPU for seconds), so its replies have none. The same goes for
+//   Kokoro: its first load is seconds; a beat would only hold up the reply.
 // - Fish Audio: the model is the one the user picked (Drama 3 or S2.1 Pro) while the account has credit, the free tier
 //   otherwise (checked when the key is set, at start and after a failure). If a reply's voice fails before any
 //   audio, it's retried on the next model down from the pick, never a pricier one (Drama 3 → S2.1 Pro → free;
@@ -16,18 +19,39 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_VOICE, FISH_MODELS, FREE_MODEL, FishVoice, RATE, fishAccount } from './fish.mjs';
+import { espeak, runForOutput } from './audio.mjs';
+import { DEFAULT_VOICE as KOKORO_VOICE, VOICE_RATE as KOKORO_RATE } from './kokoro.mjs';
 import { StudioVoice, studioStatus } from './voicestudio.mjs';
-import { cueFeel } from './speech.mjs';
+import { CUE, cueFeel } from './speech.mjs';
 import { GEMINI_DEFAULT_VOICE, GEMINI_MODEL, GEMINI_MODELS, GEMINI_PITCH, GEMINI_RATE, GeminiVoice, geminiAccount } from './gemini.mjs';
 
 // The services that can speak. models: priciest first, the pick and the ones after it are tried in turn; pick:
 // the one used until the user picks (else the first); freeModel: the one for an account with no credit; rate:
 // the PCM's sample rate; warmDelay: how long a key, voice or model must stay put before its beats are made
 // (Gemini has 30 voices to try out, and making 34 beats for each one passed over would waste the allowance).
+// `local: true` never takes a key and never falls back to a paid service; its own start is in the local blocks below.
 export const PROVIDERS = {
   fish: { id: 'fish', name: 'Fish Audio', Voice: FishVoice, account: fishAccount, models: FISH_MODELS, freeModel: FREE_MODEL, rate: RATE, defaultVoice: DEFAULT_VOICE },
+  kokoro: { id: 'kokoro', name: 'Kokoro', local: true, localKind: 'kokoro', rate: KOKORO_RATE, defaultVoice: KOKORO_VOICE },
+  espeak: { id: 'espeak', name: 'eSpeak NG', local: true, localKind: 'espeak', rate: 24_000, defaultVoice: 'en-us' },
+  // The VoiceStudio app on this computer: picked here, its Voice (voicestudio.mjs) is made with the folder's own
+  // LocalVoiceImpl, so tests can stand one in.
+  voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true, localKind: 'voicestudio', rate: 24_000, defaultVoice: null },
   gemini: { id: 'gemini', name: 'Gemini', Voice: GeminiVoice, account: geminiAccount, models: GEMINI_MODELS, pick: GEMINI_MODEL, freeModel: null, rate: GEMINI_RATE, play: Math.round(GEMINI_RATE * GEMINI_PITCH), defaultVoice: GEMINI_DEFAULT_VOICE, warmDelay: 15_000 },
 };
+
+// What a local voice says: the text without Fish's voice cues (Kokoro and eSpeak would read them aloud), and with
+// the markdown a reply can carry in a spoken line taken out. It comes back through speakable() before this, so it's
+// already prose; the cues are the one thing that survives it on purpose.
+export const plainLocal = (text) => String(text ?? '').replace(CUE, ' ').replace(/\s+/g, ' ').trim();
+
+// Kokoro's speaking speed, and eSpeak's, from the panel's sliders: 1 = normal.
+export const KOKORO_SPEEDS = [0.8, 0.9, 1, 1.1, 1.2, 1.3];
+export const kokoroSpeedOf = (v) => (KOKORO_SPEEDS.includes(Number(v)) ? Number(v) : 1);
+export const ESPEAK_SPEEDS = [120, 145, 165, 185, 210, 240];
+export const espeakSpeedOf = (v) => (ESPEAK_SPEEDS.includes(Number(v)) ? Number(v) : 165);
+export const ESPEAK_PITCHES = [30, 40, 48, 55, 65];
+export const espeakPitchOf = (v) => (ESPEAK_PITCHES.includes(Number(v)) ? Number(v) : 48);
 
 // Silence trimmed from both ends (a little kept), so a beat starts the moment it plays.
 export function trimSilence(pcm, rate) {
@@ -82,7 +106,7 @@ export function voiceProblemText(what, name) {
 }
 
 // beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
-export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
+export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, KokoroEngine = null, kokoroStatus = () => null, espeakImpl = null, espeakFound = null, prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
@@ -161,14 +185,45 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
 
   // VoiceStudio: on while picked (it needs no key); local is its last check ({ ok, reason, message, engine, voices, … }).
   let localOn = false, localVoice = null, local = null, studioMode = 'short';
+  // Kokoro (localOn with P.localKind 'kokoro') and eSpeak NG: their own state. `kokoro`: the last load
+  // ({ ok, message, voices }) or null before the first; `espeakOk`: null until asked whether eSpeak is installed.
+  let kokoro = null, kokoroLoading = null, espeakOk = null;
+  let kokoroSpeed = 1, espeakSpeed = 165, espeakPitch = 48;
+  // The voice picked on each local service, kept across a switch to another (Kokoro: a voice id; eSpeak: an accent).
+  const picked = { local: {} };
+  const isLocal = () => localOn || P.local === true;
   let lastReq = -Infinity, lastReply = -Infinity; // VoiceStudio: when its last request went out, and its last real reply
   let warmTimer = null, pinging = null; // the keep-warm schedule (null: off); the throwaway request in flight
   // Is VoiceStudio up, with a usable engine selected? Never throws; the answer is kept for the panel.
   async function checkLocal() {
+    // Kokoro: its engine loads in a worker of its own (from.folder is set up by setup/find, in sidekick.mjs).
+    if (P.localKind === 'kokoro') return checkKokoro();
+    // eSpeak NG: installed or not, and what it says when it is.
+    if (P.localKind === 'espeak') return checkEspeak();
     const s = await localStatus().catch((e) => ({ ok: false, reason: 'offline', message: e.message }));
     local = s;
     log('voicestudio_status', { ok: s.ok, reason: s.reason, engine: s.engine });
     return s;
+  }
+  // Kokoro: ready when its model is loaded (or loads now: the first one takes a few seconds and comes from disk).
+  async function checkKokoro() {
+    if (!KokoroEngine) { kokoro = { ok: false, reason: 'missing', message: 'Kokoro is not set up yet.' }; local = kokoro; return kokoro; }
+    if (KokoroEngine.loaded) { kokoro = { ok: true, voices: KokoroEngine.voices, device: KokoroEngine.device }; local = kokoro; return kokoro; }
+    if (kokoroLoading) return kokoroLoading;
+    kokoroLoading = KokoroEngine.load().then((r) => {
+      kokoro = r.ok ? { ok: true, voices: r.voices ?? KokoroEngine.voices, device: r.device ?? KokoroEngine.device } : { ok: false, reason: 'load', message: r.message ?? 'Kokoro did not start.' };
+      local = kokoro; // the panel reads `local` for whichever local voice is picked
+      log('kokoro_status', { ok: kokoro.ok, device: kokoro.device, message: kokoro.message });
+      return kokoro;
+    }).finally(() => { kokoroLoading = null; });
+    return kokoroLoading;
+  }
+  // eSpeak NG: installed anywhere on PATH? (asked once, then remembered; a program installed later is found by the
+  // panel's Check again, which calls checkLocal afresh.)
+  async function checkEspeak() {
+    if (espeakOk === null) espeakOk = espeakFound ? await espeakFound().catch(() => ({ ok: false })) : await Promise.resolve({ ok: true });
+    local = espeakOk.ok ? { ok: true, engine: 'eSpeak NG' } : { ok: false, reason: 'missing', message: 'eSpeak NG is not installed on this computer.' };
+    return local;
   }
   // One throwaway request: a short word whose audio is thrown away and nothing is emitted. Best effort: it never
   // throws or logs, and it's skipped while a reply runs or another throwaway is still out.
@@ -206,8 +261,10 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     if (warmTimer !== null) clearTimer(warmTimer);
     warmTimer = null;
   }
-  // A reply in VoiceStudio: its socket opens now, one request per sentence, played as each streams in.
+  // A reply in VoiceStudio, Kokoro or eSpeak NG: one request (or worker job) per sentence, played as each comes in.
   function startLocal() {
+    if (P.localKind === 'kokoro') return startKokoro();
+    if (P.localKind === 'espeak') return startEspeak();
     stopAll();
     lastReq = now(); keepWarm();
     const id = `s${++seq}`, said = [], t0 = Date.now();
@@ -244,6 +301,114 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     });
     log('speech_start', { id, provider: 'voicestudio', voice: localVoice });
     v.open?.(); // opening costs a moment: do it while the model thinks
+    current = me;
+    return me;
+  }
+
+  // Kokoro: the sentences go to the worker process as they come (kokoro-engine.mjs queues them in order), and each
+  // slice of sound plays as it arrives. `KokoroEngine` is made by sidekick.mjs once its setup says it's installed.
+  function startKokoro() {
+    stopAll();
+    if (!KokoroEngine) { onProblem({ provider: 'kokoro', reason: 'missing', message: 'Kokoro is not set up on this computer yet.' }); return null; }
+    const id = `s${++seq}`, t0 = Date.now();
+    let heard = false, done = false;
+    const rate = KokoroEngine.loaded ? P.rate : KOKORO_RATE;
+    const me = {
+      id,
+      say(text) {
+        if (done) return;
+        v.say(text);
+      },
+      // No beats in Kokoro: they'd hold up the reply behind a first load (and the engine is fast once warm).
+      beat() { return false; },
+      end() { if (!done) v.end(); },
+      abort() { if (done) return; done = true; v.abort(); if (current === me) current = null; },
+    };
+    const finish = (whole = false) => {
+      if (done) return;
+      done = true;
+      const chars = whole && heard ? said.join(' ').replace(/\[[^\]]*\]\s*/g, '').length : 0;
+      emit({ kind: 'speech', id, end: true, ...(chars ? { chars } : {}) });
+      if (current === me) current = null;
+    };
+    const said = [];
+    const v = KokoroEngine.voiceFor({
+      voice: voice || P.defaultVoice,
+      speed: kokoroSpeed,
+      onAudio: (pcm, r) => {
+        if (done) return;
+        if (!heard) { heard = true; log('speech_first_audio', { id, provider: 'kokoro', ms: Date.now() - t0 }); if (kokoro && !kokoro.ok) checkKokoro(); }
+        emit({ kind: 'speech', id, rate: r ?? rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
+      },
+      onEnd: () => finish(true),
+      onError: (err) => {
+        if (done) return;
+        log('speech_error', { id, provider: 'kokoro', heard, message: err?.message });
+        if (!heard) onProblem({ provider: 'kokoro', reason: err?.reason ?? 'error', message: err?.message ?? 'Kokoro stopped.' });
+        finish();
+      },
+    });
+    // The face follows the voice: mark where each sentence's feeling starts, as the paid services do.
+    let spoken = 0, feel = null;
+    me.say = (text) => {
+      if (done) return;
+      const f = cueFeel(text);
+      if (f !== feel) { feel = f; emit({ kind: 'speech', id, feel: f, at: spoken }); }
+      spoken += String(text).replace(/\[[^\]]*\]\s*/g, '').length + 1;
+      said.push(text);
+      v.say(text);
+    };
+    log('speech_start', { id, provider: 'kokoro', voice: voice || P.defaultVoice });
+    v.open();
+    current = me;
+    return me;
+  }
+
+  // eSpeak NG: the offline voice every computer can install in a minute. Each sentence is one run of the program,
+  // its WAV resampled to what the overlay plays, and they're played one after another (a sentence that takes a
+  // moment doesn't silence the one playing).
+  function startEspeak() {
+    stopAll();
+    const id = `s${++seq}`, t0 = Date.now();
+    let heard = false, done = false, chain = Promise.resolve(), ended = false;
+    const finish = (whole = false) => {
+      if (done) return;
+      done = true;
+      const chars = whole && heard ? said.join(' ').replace(/\[[^\]]*\]\s*/g, '').length : 0;
+      emit({ kind: 'speech', id, end: true, ...(chars ? { chars } : {}) });
+      if (current === me) current = null;
+    };
+    const said = [];
+    let spoken = 0, feel = null;
+    const me = {
+      id,
+      say(text) {
+        if (done) return;
+        const clean = plainLocal(text);
+        if (!clean) return;
+        const f = cueFeel(text);
+        if (f !== feel) { feel = f; emit({ kind: 'speech', id, feel: f, at: spoken }); }
+        spoken += clean.length + 1;
+        said.push(text);
+        chain = chain.then(async () => {
+          if (done) return;
+          const out = await (espeakImpl ?? espeak)(clean, { rate: P.rate, voice: voice || P.defaultVoice, speed: espeakSpeed, pitch: espeakPitch });
+          if (done) return;
+          if (!out.ok) {
+            log('speech_error', { id, provider: 'espeak', reason: out.reason, detail: out.detail });
+            if (!heard) onProblem({ provider: 'espeak', reason: out.reason, message: out.detail ?? (out.reason === 'missing' ? 'eSpeak NG is not installed on this computer.' : 'eSpeak NG did not answer.') });
+            finish();
+            return;
+          }
+          if (!heard) { heard = true; log('speech_first_audio', { id, provider: 'espeak', ms: Date.now() - t0 }); }
+          emit({ kind: 'speech', id, rate: out.rate, pcm: out.pcm.toString('base64') });
+        }).catch((e) => { log('speech_error', { id, provider: 'espeak', message: e?.message }); finish(); });
+      },
+      beat() { return false; },
+      end() { if (done || ended) return; ended = true; chain.then(() => finish(true)); },
+      abort() { if (done) return; done = true; if (current === me) current = null; },
+    };
+    log('speech_start', { id, provider: 'espeak', voice: voice || P.defaultVoice });
     current = me;
     return me;
   }
@@ -367,10 +532,10 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   }
 
   return {
-    setKey(k) { if (localOn) return; if ((k || null) !== key) { beats = new Map(); dropPrewarm(); if (!k) stopAll(); } key = k || null; if (key) check(); },
+    setKey(k) { if (localOn || P.local) return; if ((k || null) !== key) { beats = new Map(); dropPrewarm(); if (!k) stopAll(); } key = k || null; if (key) check(); },
     // The user's pick. Beats are remade in it; with no credit it stays on the free tier until there is some.
     setModel(m) {
-      if (!P.models.includes(m) || m === P.freeModel || m === pref) return;
+      if (P.local || !P.models?.includes(m) || m === P.freeModel || m === pref) return;
       pref = m; beats = new Map();
       if (model !== P.freeModel) model = m;
       if (key) warm();
@@ -380,33 +545,52 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     // the key is real, not that the service will speak with it (Gemini refuses some regions; free allowances run out).
     // { ok: true } or { ok: false, status, message }.
     probe(text = 'Hi.') {
-      if (localOn || !key) return Promise.resolve(localOn ? { ok: true } : { ok: false, status: null, message: 'no key' });
+      if (localOn) return checkLocal().then((s) => (s.ok ? { ok: true } : { ok: false, reason: s.reason, status: null, message: s.message }));
+      if (!key) return Promise.resolve({ ok: false, status: null, message: 'no key' });
       return new Promise((done) => {
         const v = new P.Voice({ key, voice, model, onAudio: () => { v.abort(); done({ ok: true }); }, onEnd: () => done({ ok: true }), onError: (e) => done({ ok: false, status: e.status ?? null, message: e.message }) }).open();
         v.say(text); v.end();
       });
     },
-    setVoice(v) { if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key) warm(); },
+    setVoice(v) {
+      if ((v || P.defaultVoice) !== voice) beats = new Map();
+      voice = v || P.defaultVoice;
+      if (P.local) picked.local[P.localKind] = voice; // remembered for the next time this voice is picked
+      if (key) warm();
+    },
     // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
     setProvider(id) {
       const p = all[id];
-      dropPrewarm(); // a socket opened for the old service is never used for the new one
-      if (id === 'voicestudio') {
-        if (localOn) return;
-        if (key) stopAll();
-        localOn = true; key = null; checking = null; warming = null; beats = new Map();
+      if (!p) return;
+      // A local voice (VoiceStudio, Kokoro, eSpeak NG): no key at all. Switching between two of them starts clean.
+      if (p.local) {
+        if (p === P && localOn) return;
+        if (p === P && key) { stopAll(); } // a key was set on the service this is: it's used as the built-in one
+        dropPrewarm();
+        stopWarm();
+        if (key || localOn) stopAll();
+        localOn = true; P = p; key = null; checking = null; warming = null; beats = new Map();
+        // The voice picked for it survives a switch away and back (Kokoro's voice, eSpeak's accent).
+        voice = picked.local[p.localKind] ?? p.defaultVoice; pref = p.pick ?? p.models?.[0] ?? null; model = pref;
+        local = null;
         checkLocal();
-        return;
+        return true;
       }
-      if (!p || (p === P && !localOn)) return;
+      dropPrewarm(); // a socket opened for the old service is never used for the new one
+      if (p === P && !localOn) return;
       stopWarm();
-      if (key || localOn) stopAll(); // nothing can be playing without a key or VoiceStudio (and nothing is sent when the app is just starting)
+      if (key || localOn) stopAll(); // nothing can be playing without a key or a local voice
       localOn = false; P = p; key = null; checking = null; warming = null; beats = new Map();
       voice = p.defaultVoice; pref = p.pick ?? p.models[0]; model = pref;
     },
-    get provider() { return localOn ? 'voicestudio' : P.id; },
+    get provider() { return localOn ? P.id : P.id; },
     // How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before.
-    localOpts() { return localOn ? { early: true, cap: STUDIO_CAPS[studioMode] ?? 0 } : { early: false, cap: 0 }; },
+    localOpts() {
+      if (!localOn) return { early: false, cap: 0 };
+      // VoiceStudio renders slower than it plays, so its spoken part is capped; Kokoro and eSpeak keep up and say all
+      // of it (the reply's text is on screen either way).
+      return { early: true, cap: P.localKind === 'kokoro' || P.localKind === 'espeak' ? 0 : STUDIO_CAPS[studioMode] ?? 0 };
+    },
     // How much VoiceStudio speaks of a reply: 'short', 'medium' or 'full' (anything else is ignored).
     setStudioSpeak(m) { if (Object.hasOwn(STUDIO_CAPS, m)) studioMode = m; },
     get studioSpeak() { return studioMode; },
@@ -418,7 +602,19 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     checkLocal,
     get ready() { return beats.size + beatPhrases.filter((p) => !beats.has(p) && shipped()?.has(p)).length; },
     get model() { return model; },
+    // On: a key is saved, or the voice picked needs none (VoiceStudio, Kokoro, eSpeak NG).
     get on() { return localOn || !!key; },
+    // Kokoro and eSpeak NG: their last check in the panel's words, and the voice and speed they were given.
+    get kokoro() { return kokoro; },
+    checkKokoro,
+    setKokoroSpeed(v) { kokoroSpeed = kokoroSpeedOf(v); },
+    get kokoroSpeed() { return kokoroSpeed; },
+    setEspeakSpeed(v) { espeakSpeed = espeakSpeedOf(v); },
+    get espeakSpeed() { return espeakSpeed; },
+    setEspeakPitch(v) { espeakPitch = espeakPitchOf(v); },
+    get espeakPitch() { return espeakPitch; },
+    // The local voice in use, by kind ('voicestudio', 'kokoro', 'espeak') or null.
+    get localKind() { return localOn ? P.localKind ?? 'voicestudio' : null; },
     check,
     start,
     prewarm,

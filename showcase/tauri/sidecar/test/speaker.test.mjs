@@ -548,3 +548,65 @@ console.log('bundled beats: passed');
   assert.ok(out.filter((m) => 'feel' in m).every((m) => m.id === r.id && m.kind === 'speech'));
   console.log('speaker feeling tests: passed');
 }
+
+{ // Kokoro: no key, the worker's slices go out as they arrive, cues are never read aloud, and no beats (its first
+  // load must not be held up). A sentence's feeling is marked where it starts, as the paid services do.
+  const out = [], problems = [], started = [];
+  const kokoro = {
+    loaded: true, voices: ['af_heart', 'bm_george'], device: 'cpu',
+    load: async () => ({ ok: true }), voiceFor: (o) => { kokoro.last = o; return { open: () => kokoro.last, say: (t) => started.push(t), end() {}, abort() {} }; },
+  };
+  const sp = createSpeaker({ emit: (m) => out.push(m), onProblem: (p) => problems.push(p), FishVoiceImpl: FakeVoice, account: async () => ({ ok: true }), beatPhrases: ['On it.'], bundled: () => null, KokoroEngine: kokoro });
+  sp.setProvider('kokoro'); await tick();
+  assert.equal(sp.provider, 'kokoro'); assert.equal(sp.on, true, 'Kokoro needs no key');
+  assert.equal(sp.localKind, 'kokoro');
+  assert.equal(sp.local.ok, true); assert.deepEqual(sp.local.voices, ['af_heart', 'bm_george']);
+  sp.setVoice('bm_george'); sp.setKokoroSpeed(1.2);
+  const r = sp.start();
+  assert.ok(r, 'a reply opens');
+  assert.equal(r.beat(), false, 'no beats in Kokoro');
+  r.say('[warm] Hello there.'); r.say('Bye.');
+  assert.deepEqual(kokoro.last.voice, 'bm_george'); assert.equal(kokoro.last.speed, 1.2);
+  kokoro.last.onAudio(Buffer.from([1, 0, 2, 0]), 24000);
+  assert.equal(out.at(-1).kind, 'speech'); assert.equal(out.at(-1).rate, 24000); assert.equal(out.at(-1).pcm, Buffer.from([1, 0, 2, 0]).toString('base64'));
+  assert.deepEqual(out.filter((m) => 'feel' in m).map((m) => [m.feel, m.at]), [['warm', 0], [null, 13]], 'the cue is never said: the mark counts the words');
+  kokoro.last.onEnd();
+  assert.equal(out.at(-1).end, true);
+  assert.deepEqual(problems, []);
+  // A worker that dies before any sound: said once, and the reply stays text.
+  const r2 = sp.start();
+  r2.say('Hi.');
+  kokoro.last.onError(new Error("Kokoro's engine stopped (1)"));
+  assert.equal(problems.length, 1); assert.equal(problems[0].provider, 'kokoro');
+  assert.deepEqual(sp.localOpts(), { early: true, cap: 0 }, 'Kokoro keeps up: everything is spoken');
+  console.log('speaker kokoro tests: passed');
+}
+
+{ // eSpeak NG: one run of the program per sentence, played in order; the words are cleaned of cues; a missing
+  // program is reported once and never falls back to a paid voice.
+  const out = [], problems = [], runs = [];
+  const espeakImpl = async (text, o) => { runs.push([text, o]); return { ok: true, pcm: Buffer.from([3, 0]), rate: 24000 }; };
+  const sp = createSpeaker({ emit: (m) => out.push(m), onProblem: (p) => problems.push(p), FishVoiceImpl: FakeVoice, account: async () => ({ ok: true }), beatPhrases: [], bundled: () => null, espeakImpl, espeakFound: async () => ({ ok: true, version: '1.52' }) });
+  sp.setProvider('espeak'); await tick();
+  assert.equal(sp.provider, 'espeak'); assert.equal(sp.on, true);
+  sp.setVoice('en-gb'); sp.setEspeakSpeed(185); sp.setEspeakPitch(40);
+  const r = sp.start();
+  r.say('[chuckling] Heh, fair enough.'); r.say('   '); r.end();
+  await tick(); await tick();
+  assert.deepEqual(runs.map(([t]) => t), ['Heh, fair enough.'], 'the cue is not said; an empty sentence is no run');
+  assert.deepEqual([runs[0][1].voice, runs[0][1].speed, runs[0][1].pitch], ['en-gb', 185, 40]);
+  assert.equal(out.filter((m) => m.kind === 'speech' && m.pcm).length, 1);
+  assert.equal(out.at(-1).end, true, 'end() waits for the last sentence');
+  assert.deepEqual(problems, []);
+
+  const p2 = [], out2 = [];
+  const missing = createSpeaker({ emit: (m) => out2.push(m), onProblem: (p) => p2.push(p), FishVoiceImpl: FakeVoice, account: async () => ({ ok: true }), beatPhrases: [], bundled: () => null,
+    espeakImpl: async () => ({ ok: false, reason: 'missing' }), espeakFound: async () => ({ ok: false }) });
+  missing.setProvider('espeak'); await tick();
+  assert.equal(missing.local.ok, false, 'not installed: the panel says so before a reply is tried');
+  const rr = missing.start();
+  rr.say('Hi.'); await tick(); await tick();
+  assert.equal(p2.length, 1); assert.equal(p2[0].reason, 'missing');
+  assert.equal(out2.at(-1).end, true);
+  console.log('speaker espeak tests: passed');
+}
