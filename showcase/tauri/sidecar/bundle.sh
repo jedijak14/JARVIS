@@ -46,6 +46,10 @@ function copy(name, from) {
 }
 for (const name of process.argv.slice(2)) copy(name, process.cwd());
 EOF
+# Kokoro's model runs in a process of its own, forked from beside sidekick.mjs (kokoro-engine.mjs). It's bundled
+# apart so the worker never carries the app, and its own heavy dependency stays out of both.
+"$ES" kokoro-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/kokoro-worker.mjs \
+  --external:kokoro-js --external:@huggingface/transformers --log-level=warning
 # The recorded beats (beats/make.mjs): the audio and its index, not the script.
 mkdir -p dist/beats && cp beats/index.json beats/*.pcm dist/beats/
 echo '{"type":"module"}' > dist/package.json

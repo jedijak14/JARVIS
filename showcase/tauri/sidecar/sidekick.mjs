@@ -14,7 +14,7 @@ import { agentEvents, stallWatch } from './agentstream.mjs';
 import { CATALOG_PROVIDERS, createCatalogs } from './catalogs.mjs';
 import {
   AUTH_PROVIDERS, AuthStorage, OPENAI_CHATGPT_KEY, apiKeyStorageKeys, claudeCodeEnv, dualAuthProvider, ensureClaudeCodeBinary, getAuthStorageKeys, getContextWindow, getDefaultModel, getModel,
-  getModelsForProvider, getSupportedThinkingLevels, loginChatGPT, ollamaServedContext, parseLocalModelId, pointScale, registerRuntimeModels, resolveClaudeCodeBinary, revokeChatGPTSignIn, signInWithClaudeCode,
+  clearRuntimeModels, getModelsForProvider, getSupportedThinkingLevels, loginChatGPT, ollamaServedContext, parseLocalModelId, pointScale, registerRuntimeModels, resolveClaudeCodeBinary, revokeChatGPTSignIn, signInWithClaudeCode,
   signOutOfClaudeCode, storageKeyProvider,
 } from '@kenkaiiii/gg-core';
 import { execFile, execFileSync, fork } from 'node:child_process';
@@ -45,7 +45,14 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
-import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
+import { createSpeaker, espeakPitchOf, espeakSpeedOf, kokoroSpeedOf, voiceProblemText, voiceWhy } from './speaker.mjs';
+import { PRESETS as GW_PRESETS, PRESET as gwPreset, gatewayFor, keyLink as gwKeyLink, newGateway, providerId as gwProviderId, savedGateways } from './gateways.mjs';
+import { readCatalog } from './catalog.mjs';
+import { catalogProblem, gatewayKey, gatewayRows, registerGateways, removeGatewayKey, saveGatewayKey } from './gateway.mjs';
+import { DEFAULT_VOICE as KOKORO_VOICE, VOICES as KOKORO_VOICES, cacheDir as kokoroCache, install as kokoroInstall, installDir as kokoroInstallDir, moduleInstalled as kokoroInstalled, scan as kokoroScan } from './kokoro.mjs';
+import { createKokoroEngine } from './kokoro-engine.mjs';
+import { scanComputer } from './setup.mjs';
+import { ESPEAK_INSTALL, hasEspeak } from './audio.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import { DELEGATE_MODES, SUBAGENTS, activeCrew, crewText, delegateNote, findSubagent } from './subagents.mjs';
@@ -145,7 +152,10 @@ const DEFAULTS = {
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
-  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
+  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini', 'kokoro' (local, recommended), 'espeak' (local, offline) or 'voicestudio' (the VoiceStudio app)
+  kokoroVoice: null, // the Kokoro voice picked (kokoro.mjs VOICES); null is af_heart
+  kokoroSpeed: 1, espeakSpeed: 165, espeakPitch: 48, // how fast the local voices talk
+  gateways: [], // endpoints added with an API key, each its own provider (gateways.mjs): NVIDIA NIM, Groq, any server
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
@@ -242,6 +252,8 @@ const TTS = {
   fish: { id: 'fish', name: 'Fish Audio', secret: 'fish-audio', site: 'fish.audio' },
   gemini: { id: 'gemini', name: 'Gemini', secret: 'gemini-tts', site: 'aistudio.google.com' },
   // On this computer: no key, never falls back to a paid service when it isn't running.
+  kokoro: { id: 'kokoro', name: 'Kokoro', local: true, recommended: true },
+  espeak: { id: 'espeak', name: 'eSpeak NG', local: true },
   voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true },
 };
 const tts = () => TTS[config.tts] ?? TTS.fish;
@@ -265,10 +277,132 @@ let voiceProblemAt = 0;
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
 // and model's are only made once.
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
+// Kokoro's and eSpeak NG's state, and later on findKokoro: made with the speech they serve.
+// ---------- Scan this computer (setup.mjs) ----------
+// Finds local servers on their usual ports, models already on disk, eSpeak NG and Kokoro, and the GPU, then offers
+// each find: Connect for a server, Use for a voice. The panel's Model page runs it, and the setup guide once.
+const machine = {
+  last: null,
+  state() {
+    const m = this.last;
+    if (!m) return null;
+    return {
+      at: m.at, platform: m.platform, gpu: m.gpu, cpus: m.cpus, ram: m.ram,
+      local: m.local.map((s) => ({ ...s, added: servers().some((x) => x.baseUrl === s.baseUrl) || storedKeys.has(`local:${s.id}`) })),
+      disk: m.disk, speech: m.speech, kokoro: kokoroState(),
+      lines: m.lines ?? [],
+    };
+  },
+};
+async function scanMachine(via = 'panel') {
+  panelNote('Scanning this computer…');
+  const m = await scanComputer({ env: process.env, dir: kokoroDir() }).catch(() => null);
+  if (!m) return panelNote("I couldn't scan this computer.", true);
+  machine.last = { ...m, at: Date.now() };
+  logLine('machine_scan', { via, local: m.local.length, disk: m.disk.length, espeak: m.speech.espeak.ok, kokoro: !!m.kokoro?.ready, gpu: m.gpu?.id });
+  if (m.speech?.espeak) Object.assign(espeakKnown, { ok: !!m.speech.espeak.ok, version: m.speech.espeak.version ?? null, asked: true });
+  if (!kokoro.finding && m.kokoro) kokoro.finding = m.kokoro;
+  setKokoroEngine(kokoro.finding);
+  menu(); if (onboarding) obState();
+  const found = [];
+  if (m.local.length) found.push(`${m.local.map((s) => s.label).join(', ')} running`);
+  if (m.disk.length) found.push(`${m.disk.reduce((n, d) => n + d.count, 0)} models on disk`);
+  if (m.speech?.espeak?.ok) found.push('eSpeak NG');
+  if (m.kokoro?.ready) found.push('Kokoro');
+  panelNote(found.length ? `Found: ${found.join(' · ')}.` : 'No local servers, voices or models found. The Add form works for any of them.', true);
+  return m;
+}
+
+// ---------- Kokoro: the local voice Jarvis recommends (kokoro.mjs, kokoro-engine.mjs) ----------
+// Its model runs in its own worker process. sidekick.mjs owns it here: made once its setup is found (the scan
+// below), kept warm while it's picked, and closed on quit.
+const kokoro = { engine: null, finding: null, loading: null, installing: false, downloading: false, progress: null, error: null };
+const kokoroVoice = () => (KOKORO_VOICES.some((v) => v.id === config.kokoroVoice) ? config.kokoroVoice : KOKORO_VOICE);
+// What the speaker talks to: Kokoro's engine, which the scan below makes once kokoro-js and its model are here.
+// (`engine` is null until then; every method answers "not set up" rather than throwing.)
+const kokoroHolder = {
+  engine: null,
+  get loaded() { return !!this.engine?.loaded; },
+  get voices() { return this.engine?.voices ?? []; },
+  get device() { return this.engine?.device ?? null; },
+  load: (p) => (kokoroHolder.engine ? kokoroHolder.engine.load(p) : Promise.resolve({ ok: false, message: 'Kokoro is not set up yet. Set it up on the Speaking page in the panel.' })),
+  voiceFor: (o) => (this.engine ? this.engine.voiceFor(o) : null),
+};
+// eSpeak NG found on this computer (asked once; the state keeps the answer for the panel).
+const espeakKnown = { ok: false, version: null, asked: false };
+async function askEspeak() {
+  const r = await hasEspeak().catch(() => ({ ok: false }));
+  Object.assign(espeakKnown, { ok: !!r.ok, version: r.version ?? null, asked: true });
+  return r;
+}
+// Where kokoro-js would be installed: the sidecar's own folder in a dev run; a packaged app's resources folder is
+// read-only, so JARVIS_KOKORO_DIR (set by the app) points at a writable folder in ~/Jarvis.
+const kokoroDir = () => process.env.JARVIS_KOKORO_DIR || kokoroInstallDir();
+const kokoroStatusObj = () => ({ ready: !!kokoro.engine?.loaded, finding: kokoro.finding, engine: kokoro.engine, loading: !!kokoro.loading });
+function kokoroWorker() {
+  // In the app the worker is bundled beside sidekick.mjs (JARVIS_SIDECAR_DIR); in a dev run it's next to this file.
+  const near = (name) => path.join(path.dirname(fileURLToPath(import.meta.url)), name);
+  return process.env.JARVIS_KOKORO_WORKER || (process.env.JARVIS_SIDECAR_DIR ? path.join(process.env.JARVIS_SIDECAR_DIR, 'kokoro-worker.mjs') : near('kokoro-worker.mjs'));
+}
+function setKokoroEngine(finding) {
+  if (kokoro.engine) return kokoro.engine;
+  // Installed (kokoro-js and its model) is the only case that can speak; the rest is the panel's setup button.
+  if (!(finding?.installed && finding?.cached) && finding?.engine !== 'kokoro-js') return null;
+  kokoro.engine = createKokoroEngine({ dir: kokoroDir(), model: 'onnx-community/Kokoro-82M-v1.0-ONNX', dtype: 'q8', device: process.env.JARVIS_KOKORO_DEVICE || 'cpu', rate: 24_000, log: (kind, data) => logLine(kind, data), file: kokoroWorker() });
+  kokoroHolder.engine = kokoro.engine;
+  return kokoro.engine;
+}
+// Finds Kokoro on this computer, and loads it when it's the voice picked (or the setup guide asks for its status).
+async function findKokoro({ load = false } = {}) {
+  if (kokoro.loading) return kokoro.finding;
+  kokoro.loading = true;
+  try {
+    kokoro.finding = await kokoroScan({ dir: kokoroDir() }).catch(() => null);
+  } finally { kokoro.loading = false; }
+  const engine = setKokoroEngine(kokoro.finding);
+  if (load && engine && tts().id === 'kokoro') await engine.load((p) => { kokoro.progress = p; }).catch(() => {});
+  menu();
+  return kokoro.finding;
+}
+// One click: install kokoro-js into the folder (npm), then download the model through it, progress going to the panel.
+async function installKokoro() {
+  if (kokoro.installing || kokoro.downloading) return panelNote('Kokoro is still being set up. One moment.');
+  kokoro.installing = true; kokoro.error = null; menu(); if (onboarding) obState();
+  const r = await Promise.resolve().then(() => kokoroInstall({ dir: kokoroDir() })).catch((e) => ({ ok: false, reason: 'error', log: String(e?.message ?? e) }));
+  kokoro.installing = false;
+  logLine('kokoro_install', { ok: r.ok, reason: r.reason });
+  if (!r.ok) {
+    kokoro.error = r.reason === 'npm' ? 'npm was not found. Install Node.js 22 (it comes with npm), then try again.' : 'The install did not finish. Check your internet, then try again.';
+    menu(); if (onboarding) obState();
+    return panelNote(kokoro.error, true);
+  }
+  await findKokoro();
+  // The model files (about 90 MB): through kokoro-js, so its own cache and checksums are used.
+  kokoro.downloading = true; menu(); if (onboarding) obState();
+  const d = await Promise.resolve().then(() => setKokoroEngine(kokoro.finding)?.load((p) => { kokoro.progress = p; menu(); if (onboarding) obState(); })).catch((e) => ({ ok: false, message: String(e?.message ?? e) }));
+  kokoro.downloading = false;
+  if (d && !d.ok) { kokoro.error = d.message ?? 'The model download did not finish.'; menu(); if (onboarding) obState(); return panelNote(kokoro.error, true); }
+  await findKokoro();
+  menu(); if (onboarding) obState();
+  say('Kokoro is ready: a free voice on this computer. I can talk in it whenever you like.', 'happy');
+  panelNote('Kokoro is ready. Pick it on the Speaking page and press Listen.');
+}
+const kokoroState = () => {
+  const f = kokoro.finding, e = kokoro.engine;
+  return {
+    installed: !!f?.installed, cached: !!f?.cached, ready: !!e?.loaded, loading: !!kokoro.loading,
+    installing: kokoro.installing, downloading: kokoro.downloading, progress: kokoro.progress, error: kokoro.error,
+    device: e?.device ?? null, voices: e?.loaded ? e.voices : KOKORO_VOICES.map((v) => v.id),
+    size: '90 MB', installSize: '250 MB', dir: kokoroDir(), gpu: f?.gpu ?? null,
+  };
+};
+
 const speech = createSpeaker({
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
   emit: (m) => ui(m),
   log: (kind, data) => logLine(kind, data),
+  KokoroEngine: kokoroHolder, // the worker's engine, once the scan finds it (below); null until then
+  espeakFound: askEspeak,
   // Once in a while, not on every reply: the text is there either way.
   onProblem: (what) => {
     // VoiceStudio: said once a minute at most (it's local, so the reason is something they can fix now).
@@ -294,18 +428,29 @@ async function syncGeminiVoiceKey() {
 function aimSpeaker(id) {
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
-  if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
+  if (id === 'kokoro') { speech.setVoice(kokoroVoice()); speech.setKokoroSpeed(config.kokoroSpeed); }
+  else if (id === 'espeak') { speech.setVoice(config.espeakLang || 'en-us'); speech.setEspeakSpeed(config.espeakSpeed); speech.setEspeakPitch(config.espeakPitch); }
+  else if (id === 'voicestudio') speech.setLocalVoice(studioVoice());
   else if (id === 'gemini') { speech.setVoice(geminiVoice()); speech.setModel(config.geminiModel); }
   else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); }
 }
 // The same, with its key: the one given, else the saved one.
 async function useTts(id, key) {
   aimSpeaker(id);
-  if (TTS[id]?.local) return;
+  if (TTS[id]?.local) {
+    // Kokoro loads in the background the first time it's picked (a few seconds from disk, nothing to download).
+    if (id === 'kokoro') findKokoro({ load: true }).then(() => menu()).catch(() => {});
+    return;
+  }
   if (key === undefined) [key, ttsKeys[id]] = await voiceKey(id).catch(() => [null, false]);
   if (speech.provider === id) speech.setKey(key);
 }
+// The services added with an API key register their models at start, further down (where the Model menu is
+// worked out); this only points the speaker at the voice picked.
 aimSpeaker(tts().id);
+// The local voices' state, found once at start (never blocking a reply): Is eSpeak here? Is Kokoro set up?
+findKokoro({ load: tts().id === 'kokoro' }).catch(() => {});
+askEspeak().then(() => { if (tts().id === 'espeak') speech.checkLocal(); }).catch(() => {});
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
 // one failed read left spoken replies off until the app restarted.
 const voiceKeysLoaded = retryLoad(async () => {
@@ -454,6 +599,8 @@ async function refreshAuthNow() {
   const set = (map, k) => (ok) => { map.set(k, ok); };
   const jobs = [];
   for (const p of MENU_PROVIDERS) jobs.push(auth.hasProviderAuth(p).catch(() => false).then(set(signedIn, p)));
+  // Gateways are connected when their key is saved (a loopback server with no key is connected once added).
+  for (const g of gatewayList()) jobs.push(gatewayKey(auth, g).then((k) => set(signedIn, gwProviderId(g))(!!k || /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])/.test(g.baseUrl))).catch(() => set(signedIn, gwProviderId(g))(false)));
   for (const p of Object.keys(OAUTH)) {
     const check = p === 'anthropic' ? auth.hasClaudeCodeLogin() : auth.hasCredentials(dualAuthProvider(p)?.oauthKey ?? p);
     jobs.push(check.catch(() => false).then(set(oauthOn, p)));
@@ -534,6 +681,109 @@ async function removeServer(id) {
   agent = null; menu();
   panelNote(`${s.label} is ${s.custom ? 'removed' : 'disconnected'}.`);
 }
+// Adds a gateway with the key given (the Model page's Add form): the key is checked by asking for its model list
+// first, so a typo is said then and there, and saved only once it answered (or, for a server with no list, when
+// the user names its model).
+async function addGateway({ preset, name, baseUrl, key, images, context, model }) {
+  const made = newGateway(config.gateways, { preset, name, baseUrl, images, context });
+  if (made.error) return panelNote(made.error, true);
+  const g = made.gateway;
+  const trimmed = String(key ?? '').trim().slice(0, 4000);
+  const loopback = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(g.baseUrl);
+  if (!trimmed && !loopback) return panelNote(`Paste your ${gwMeta(g)?.company || g.name} API key. ${gwKeyLink(gwMeta(g)) ? 'Get one at the link beside the field.' : ''}`.trim(), true);
+  if (trimmed) await saveGatewayKey(auth, g, trimmed).catch((e) => { throw e; });
+  // What it serves: the catalog tells the agent what each model can do; without one, the model the user typed.
+  const read = trimmed || loopback ? await readCatalog(g, trimmed || 'none').catch(() => ({ ok: false, reason: 'network' })) : { ok: false, reason: 'key' };
+  if (read.ok) { g.models = read.models; g.at = Date.now(); }
+  else if (read.reason === 'key') {
+    await removeGatewayKey(auth, g).catch(() => {});
+    return panelNote(catalogProblem(g, 'key'), true);
+  } else if (read.reason === 'models' || read.reason === 'network') {
+    // No list (or unreachable now): the name they gave, kept alone, so it can still be used. Unreachable is only
+    // fatal when it was never reached.
+    const typed = String(model ?? '').trim();
+    if (!typed) {
+      await removeGatewayKey(auth, g).catch(() => {});
+      return panelNote(`${catalogProblem(g, read.reason)}${read.reason === 'models' ? ' Add it to the name field and try again.' : ''}`, true);
+    }
+    g.models = []; g.named = typed; g.images = images === true;
+  }
+  config.gateways = [...gatewayList(), g]; saveConfig();
+  refreshGateways(); await refreshAuth(); ensureModel(); menu();
+  logLine('gateway', { kind: 'add', preset: g.preset, models: g.models.length, all: read.all ?? null, read: read.ok ? 'catalog' : read.reason });
+  if (onboarding) obState();
+  panelNote(read.ok
+    ? `${g.name} is connected: ${g.models.length} model${g.models.length === 1 ? '' : 's'}${g.models.some((m) => m.images) ? ', some that can see your screen' : ''}. Pick one on the Model page.`
+    : `${g.name} is added with ${g.named}. ${read.reason === 'models' ? "It doesn't publish a model list, so type another model's name here if you want a different one." : ''}`.trim(), !read.ok && read.reason === 'network');
+}
+
+// Reads a gateway's model list again (after a key change, or when a server starts serving more).
+async function refreshGateway(id) {
+  const g = gatewayList().find((x) => x.id === id);
+  if (!g) return;
+  const key = await gatewayKey(auth, g);
+  const read = await readCatalog(g, key ?? 'none').catch(() => ({ ok: false, reason: 'network' }));
+  if (!read.ok) return panelNote(catalogProblem(g, read.reason), true);
+  config.gateways = gatewayList().map((x) => (x.id === g.id ? { ...x, models: read.models, at: Date.now() } : x)); saveConfig();
+  refreshGateways(); await refreshAuth(); ensureModel(); menu();
+  panelNote(`${g.name}: ${read.models.length} model${read.models.length === 1 ? '' : 's'}${read.all > read.models.length ? ` out of ${read.all} it serves (the rest can't drive tools)` : ''}.`, !read.models.length);
+}
+
+// A new key for a gateway that's already there: saved, then its model list read again (a plan may change it).
+async function changeGatewayKey(id, key) {
+  const g = gatewayList().find((x) => x.id === id);
+  const trimmed = String(key ?? '').trim();
+  if (!g || !trimmed) return panelNote('Paste the key first.', true);
+  await saveGatewayKey(auth, g, trimmed);
+  await refreshAuth(); menu();
+  return refreshGateway(g.id);
+}
+
+// Removes a gateway and its key. Its models leave the menu; a chat on one moves to another model.
+async function removeGateway(id) {
+  const g = gatewayList().find((x) => x.id === id);
+  if (!g) return;
+  await removeGatewayKey(auth, g).catch(() => {});
+  config.gateways = gatewayList().filter((x) => x.id !== g.id); saveConfig();
+  refreshGateways(); await refreshAuth();
+  if (config.provider === gwProviderId(g)) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
+  agent = null; menu(); if (onboarding) obState();
+  panelNote(`${g.name} is removed, and so is its key.`);
+}
+
+// The Add form's service pick: what it's called, where it lives, and where a key comes from.
+const gwPicker = () => GW_PRESETS.map((p) => ({ id: p.id, name: p.name, company: p.company, baseUrl: p.baseUrl, why: p.why, link: gwKeyLink(p), images: p.images, context: p.context }));
+const gwRows = () => gatewayList().map((g) => {
+  const on = !!signedIn.get(gwProviderId(g));
+  return { id: g.id, provider: gwProviderId(g), name: g.name, preset: g.preset, company: gwMeta(g)?.company ?? '', baseUrl: g.baseUrl, on,
+    link: gwKeyLink(gwMeta(g)), models: (g.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id, images: m.images === true, context: m.context ?? g.context })),
+    at: g.at ?? 0, used: config.provider === gwProviderId(g), named: g.named ?? null,
+    note: !on ? 'No key saved.' : !(g.models ?? []).length ? "No models yet: read the list, or type a model's name." : '' };
+});
+
+// ---------- gateways: any endpoint, with the user's own API key (gateways.mjs, gateway.mjs) ----------
+// NVIDIA NIM, Groq, Mistral, Together, Cerebras, SiliconFlow, Ollama Cloud and any OpenAI-compatible server are
+// providers of their own ('gw:<id>'), so their models sit beside Claude's and Gemini's in the Model page. Each key
+// is saved under its gateway's id in auth.json, and each gateway is registered with gg-ai to send to its address.
+const gatewayList = () => savedGateways(config.gateways);
+const isGateway = (p) => typeof p === 'string' && p.startsWith('gw:');
+const gatewayOf = (p) => (isGateway(p) ? gatewayFor(config.gateways, p) : null);
+// Their models are runtime rows: registered at start from what each catalog last said, and again after a read.
+function refreshGateways() {
+  const rows = gatewayRows(config.gateways);
+  clearGatewayModels();
+  if (rows.length) registerRuntimeModels(rows);
+  registerGateways(config.gateways);
+  return rows.length;
+}
+const clearGatewayModels = () => clearRuntimeModels((m) => isGateway(m.provider));
+const gwMeta = (g) => gwPreset(g?.preset) ?? null;
+// The key a gateway's request runs with: the saved one, else none (a loopback server may take none at all).
+async function gatewayCreds(g) {
+  const token = await gatewayKey(auth, g);
+  return { accessToken: token ?? '', refreshToken: '', expiresAt: Number.MAX_SAFE_INTEGER };
+}
+
 // Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits).
 const canRun = (p, id) => !!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k));
 const runnable = (p) => getModelsForProvider(p).filter((m) => canRun(p, m.id));
@@ -661,7 +911,11 @@ function noteTool(name) {
   if (routed) armRestore();
 }
 // Which of the provider's stored credentials this model uses (gemini-api, kimi-code, the ChatGPT plan before an OpenAI key…).
-const credsFor = (provider = config.provider, model = config.model) => auth.resolveCredentials(provider, { storageKeys: getAuthStorageKeys(provider, model) });
+function credsFor(provider = config.provider, model = config.model) {
+  const g = gatewayOf(provider);
+  if (g) return gatewayCreds(g); // 'gw:<id>': the gateway's own key, never another provider's
+  return auth.resolveCredentials(provider, { storageKeys: getAuthStorageKeys(provider, model) });
+}
 
 const userName = (() => {
   try {
@@ -1777,6 +2031,10 @@ async function apiKeyLogin(id, given) {
   else say(`Got it. ${PROVIDER_LABELS[provider]} is connected.`, 'happy');
 }
 
+// The services added with an API key: their models are registered before the Model menu is first built, so the
+// Model page and the menu have them.
+refreshGateways();
+
 // Removes a provider from Jarvis: its sign-in and every kind of key it has saved (or Ollama's connection).
 async function signOut(provider) {
   if (!MENU_PROVIDERS.includes(provider)) return;
@@ -1844,11 +2102,14 @@ async function setReplies(mode) {
 }
 
 // A line from the app itself (not the model), shown and spoken.
+// Says a line out loud (the voice's own sample). True when it really went to the speaker: a voice that isn't ready
+// yet has nothing to say, and its own check says why.
 function speakLine(text, mood = 'happy') {
   say(text, mood);
   const v = config.replies === 'voice' ? speech.start() : null;
   if (v && onboarding) guideVoices.add(v.id); // heard in the setup guide, where it was switched on
   if (v) { v.say(text); v.end(); }
+  return !!v;
 }
 
 // Fish Audio or Gemini. One without a key yet speaks once it has one (the panel and the guide ask for it).
@@ -1860,10 +2121,11 @@ async function setTts(id) {
   await useTts(id);
   menu(); if (onboarding) obState();
   if (TTS[id].local) {
-    if (!(await studioReady())) return;
-    if (!VOICE_ON()) return say('VoiceStudio is ready. Turn on Voice and text to hear it.', 'happy');
+    const ready = id === 'voicestudio' ? await studioReady() : await localReady(id);
+    if (!ready) return;
+    if (!VOICE_ON()) return say(`${TTS[id].name} is ready. Turn on Voice and text to hear it.`, 'happy');
   }
-  if (VOICE_ON()) speakLine('This is how I sound.');
+  if (VOICE_ON() && !speakLine('This is how I sound.')) return; // not ready yet: its state says why
 }
 
 // VoiceStudio checked now; when it isn't ready, the reason is said (and shown where it was asked from).
@@ -1872,6 +2134,26 @@ async function studioReady() {
   menu(); if (onboarding) obState();
   if (s.ok) return true;
   say(s.message, 'concerned'); panelNote(s.message, true);
+  return false;
+}
+// A local voice's own check: Kokoro says "set it up" (the Speaking page's button) when it isn't here yet; eSpeak NG
+// says how to install it. True only when it can really speak.
+async function localReady(id) {
+  const s = await speech.checkLocal();
+  menu(); if (onboarding) obState();
+  if (s.ok) return true;
+  if (id === 'kokoro') {
+    const text = kokoro.finding && !kokoro.finding.installed
+      ? 'Kokoro is not set up on this computer yet. Set it up on the Speaking page in the panel, or I speak in another voice.'
+      : (s.message ?? 'Kokoro did not start.');
+    say(text, 'concerned'); panelNote(text, true);
+    return false;
+  }
+  if (id === 'espeak') {
+    const text = `${s.message ?? 'eSpeak NG is not installed.'} ${ESPEAK_INSTALL[process.platform] ?? ESPEAK_INSTALL.linux} adds it, and it speaks offline in every language.`;
+    say(text, 'concerned'); panelNote(text, true);
+    return false;
+  }
   return false;
 }
 // 'default': the engine's own voice. Otherwise a saved VoiceStudio voice id; once the list is known, only those.
@@ -2190,7 +2472,9 @@ async function saveDiagnostics() {
       version: VERSION, provider: config.provider, model: config.model, signedIn: [...signedIn].filter(([, on]) => on).map(([p]) => p),
       busy, sidecarUpMinutes: Math.round(process.uptime() / 6) / 10,
       voice: { on: VOICE_OK && config.voice !== false, needsModel: NEEDS_MODEL, model: { status: voiceModel.status, error: voiceModel.error ?? undefined }, hotkeys: HOTKEYS_OK, keys: keys() },
-      replies: config.replies, tts: tts().id, voiceOn: speech.on, ...(tts().local ? { voicestudio: { ok: speech.local?.ok ?? null, reason: speech.local?.reason ?? null, engine: speech.local?.engine ?? null } } : {}), hands: hasHands(process.platform, process.env.JARVIS_HANDS), handsPath: process.env.JARVIS_HANDS ? 'set' : 'none',
+      replies: config.replies, tts: tts().id, voiceOn: speech.on, ...(tts().local ? { localVoice: { kind: tts().localKind ?? tts().id, ok: speech.local?.ok ?? null, reason: speech.local?.reason ?? null, engine: speech.local?.engine ?? null } } : {}),
+      // The services added with an API key: which ones are there, how many models, and whether one is in use.
+      gateways: gatewayList().map((g) => ({ id: g.id, name: g.name, key: !!signedIn.get(gwProviderId(g)), models: (g.models ?? []).length, named: g.named ?? null })), hands: hasHands(process.platform, process.env.JARVIS_HANDS), handsPath: process.env.JARVIS_HANDS ? 'set' : 'none',
       update: { available: update.available, result: update.result }, onboarded: config.onboarded, look: config.look, size: config.size,
     };
     const sections = [
@@ -2325,6 +2609,13 @@ function panelState() {
       return { id: x.id, label: x.label, custom: !!x.custom, baseUrl: x.custom ? x.baseUrl : null, images: !!x.supportsImages, on,
         note: !on || !r ? '' : !r.ok ? downNote(x, r.reason) : r.models.length ? '' : noModelsNote(x, r.all, true) };
     }),
+    // Services added with an API key (OpenAI-compatible: NVIDIA NIM, Groq, any server), and the Add form's list.
+    gateways: gwRows(), gatewayPresets: gwPicker(),
+    // What the last Scan this computer found: local servers, models on disk, speech, the GPU (setup.mjs).
+    machine: machine.last ? machine.state() : null,
+    kokoro: kokoroState(),
+    espeak: { ok: espeakKnown.ok, version: espeakKnown.version ?? null, install: ESPEAK_INSTALL[process.platform] ?? ESPEAK_INSTALL.linux },
+    kokoroVoices: KOKORO_VOICES, kokoroVoice: kokoroVoice(), kokoroSpeed: config.kokoroSpeed, espeakSpeed: config.espeakSpeed, espeakPitch: config.espeakPitch,
     loggingIn,
     recent: activity.recent,
     usage: usageToday.requests ? { requests: usageToday.requests, tokens: usageToday.tokens } : null,
@@ -2583,6 +2874,7 @@ async function onMenu(id, via) {
     say(`Switched to ${getModel(config.model)?.name ?? config.model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
     if (small) panelNote('A small model like this works best with Lite mode on (just below).');
     if (p === 'local') measureLocal(config.model).catch(() => {});
+    if (isGateway(p) && !signedIn.get(p)) panelNote(`${gatewayOf(p)?.name ?? 'That service'} has no key saved. Add it on the Model page.`, true);
   } else if (id.startsWith('write:') && HOTKEYS_OK) keysFromPanel({ write: id === 'write:off' ? 'off' : id.slice(6).split('+') }); // #65
   else if (id.startsWith('talk:') && HOTKEYS_OK) keysFromPanel({ talk: id.slice(5).split('+') });
   else if (id.startsWith('shortcut:') && HOTKEYS_OK) {
@@ -2609,6 +2901,32 @@ async function onMenu(id, via) {
   else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
   else if (id.startsWith('studiovoice:')) setStudioVoice(id.slice(12));
   else if (id === 'voicestudio_check') { await speech.checkLocal(); menu(); if (onboarding) obState(); }
+  // Kokoro: set it up (once), or try again when it's there; the voice and speed, and a line to hear it.
+  else if (id === 'kokoro_setup') installKokoro().catch((e) => { kokoro.error = String(e?.message ?? e); menu(); });
+  else if (id === 'kokoro_check') { await findKokoro({ load: true }); await speech.checkLocal(); menu(); if (onboarding) obState(); }
+  else if (id.startsWith('kokorovoice:') && KOKORO_VOICES.some((v) => v.id === id.slice(12))) {
+    config.kokoroVoice = id.slice(12); saveConfig(); speech.setVoice(config.kokoroVoice); menu(); if (onboarding) obState();
+    if (tts().id === 'kokoro' && VOICE_ON()) speakLine('This is how I sound.');
+  }
+  else if (id.startsWith('kokorospeed:')) { config.kokoroSpeed = kokoroSpeedOf(Number(id.slice(12))); speech.setKokoroSpeed(config.kokoroSpeed); saveConfig(); menu(); if (tts().id === 'kokoro' && VOICE_ON()) speakLine('This is how I sound.'); }
+  else if (id.startsWith('espeakspeed:')) { config.espeakSpeed = espeakSpeedOf(Number(id.slice(12))); speech.setEspeakSpeed(config.espeakSpeed); saveConfig(); menu(); }
+  else if (id.startsWith('espeakpitch:')) { config.espeakPitch = espeakPitchOf(Number(id.slice(12))); speech.setEspeakPitch(config.espeakPitch); saveConfig(); menu(); }
+  else if (id.startsWith('espeaklang:') && /^[a-z]{2}(-[A-Z]{2})?$/.test(id.slice(11))) { config.espeakLang = id.slice(11); saveConfig(); speech.setVoice(config.espeakLang); menu(); }
+  else if (id === 'espeak_check') { await askEspeak(); await speech.checkLocal(); menu(); if (onboarding) obState(); }
+  else if (id === 'espeak_install') {
+    // The command to install it, copied from here so it can be pasted into a terminal (the panel shows it too).
+    const cmd = ESPEAK_INSTALL[process.platform] ?? ESPEAK_INSTALL.linux;
+    Promise.resolve().then(() => copyText(cmd, askShell)).catch(() => {});
+    panelNote(`Copied: ${cmd}. Run it in a terminal, then press Check again.`);
+  }
+  else if (id === 'machine_scan') scanMachine('panel').catch(() => {});
+  else if (id.startsWith('gwremove:') && /\.yes$/.test(id)) { removeGateway(id.slice(9, -4)).catch(() => {}); }
+  else if (id.startsWith('machine_connect:')) {
+    const s = (machine.last?.local ?? []).find((x) => x.id === id.slice(16));
+    if (!s) return;
+    if (s.known) connectServer(s.id);
+    else addGateway({ preset: 'openai-compatible', name: s.label, baseUrl: s.baseUrl, images: true, context: 32768, model: '' }).catch(() => {});
+  }
   else if (id.startsWith('geminimodel:') && GEMINI_CHOICES.some((c) => c.id === id.slice(12))) {
     config.geminiModel = id.slice(12); saveConfig(); if (tts().id === 'gemini') speech.setModel(config.geminiModel); menu();
   }
@@ -2878,6 +3196,13 @@ function obState() {
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     liveVoice: liveVoiceOf(config, geminiVoice()), // the voice a Live call speaks in (the reply step in Live picks it)
     studio: tts().local ? studioState() : null,
+    // Local voices with no key: Kokoro (setup, voices, speed) and eSpeak NG (found or not), what this computer
+    // was found to have, and the services added with an API key (their keys go on the key step).
+    ttsKind: tts().local ? TTS[tts().id].localKind ?? tts().id : null,
+    kokoro: kokoroState(), kokoroVoices: KOKORO_VOICES.map((v) => ({ id: v.id, name: v.name, lang: v.lang })), kokoroVoice: kokoroVoice(), kokoroSpeed: config.kokoroSpeed,
+    espeak: { ok: espeakKnown.ok, version: espeakKnown.version ?? null, install: ESPEAK_INSTALL[process.platform] ?? ESPEAK_INSTALL.linux }, espeakSpeed: config.espeakSpeed, espeakPitch: config.espeakPitch,
+    machine: machine.last ? machine.state() : null,
+    gateways: gwRows(),
     // The "Your second brain" step: the one saved (its root, or null) and where the default one goes.
     brain: { root: migrateBrain(config.secondBrain)?.root || null, desktop: desktopBrainDir(HOME, BRAIN_NAME) },
   });
@@ -2940,6 +3265,17 @@ async function onGuide(m) {
   else if (m.type === 'ob_livevoice') { if (setLiveVoice(config, m.voice, GEMINI_VOICES)) saveConfig(); obState(); } // the next Live call speaks in it
   else if (m.type === 'ob_studiovoice' && typeof m.voice === 'string') setStudioVoice(m.voice);
   else if (m.type === 'ob_studiocheck') { await speech.checkLocal(); obState(); }
+  // The guide's local voices: Kokoro's voice, its one-click setup, and eSpeak NG's install command (copied for them).
+  else if (m.type === 'ob_kokorovoice' && KOKORO_VOICES.some((v) => v.id === m.voice)) {
+    config.kokoroVoice = m.voice; saveConfig(); speech.setVoice(config.kokoroVoice); menu(); obState();
+  }
+  else if (m.type === 'ob_kokoro_setup') { installKokoro().catch((e) => { kokoro.error = String(e?.message ?? e); obState(); }); }
+  else if (m.type === 'ob_espeak_install') {
+    const cmd = ESPEAK_INSTALL[process.platform] ?? ESPEAK_INSTALL.linux;
+    Promise.resolve().then(() => copyText(cmd, askShell)).catch(() => {});
+    ob({ kind: 'espeak', copied: cmd });
+    obState();
+  }
   else if ((m.type === 'ob_fishkey' || m.type === 'ob_geminikey') && typeof m.key === 'string') {
     const note = (text, bad, p) => ob({ kind: 'fish', ok: !bad, error: bad ? text : null, ...(bad && p ? linked(p) : {}) });
     await voiceKeyLogin({ provider: m.type === 'ob_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), thenVoice: true, note }).catch((e) => { const p = problem('key', e, { store: KEY_STORE }); note(p.text, true, p); });
@@ -2984,6 +3320,21 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (storageKeyProvider(id) !== m.provider) return;
     apiKeyLogin(id, m.key.slice(0, 1000)).then(() => panelNote(signedIn.get(m.provider) ? `${label} is connected.` : `That ${label} key didn't work.`, !signedIn.get(m.provider)))
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
+  } else if (m.type === 'ob_scan') {
+    scanMachine('guide').catch(() => {});
+  } else if (m.type === 'ob_gateway_add') {
+    addGateway({ preset: String(m.preset ?? 'openai-compatible').slice(0, 40), name: String(m.name ?? '').slice(0, 60), baseUrl: String(m.baseUrl ?? '').slice(0, 500), key: typeof m.key === 'string' ? m.key.slice(0, 4000) : '', images: m.images === true, context: Number(m.context) || undefined, model: typeof m.model === 'string' ? m.model.slice(0, 200) : '' }).catch(() => ob({ kind: 'gateway', ok: false, error: "I couldn't add that service. Check the key and the address, then try again." }));
+  } else if (m.type === 'panel_gateway_add') {
+    addGateway({ preset: String(m.preset ?? 'openai-compatible').slice(0, 40), name: String(m.name ?? '').slice(0, 60), baseUrl: String(m.baseUrl ?? '').slice(0, 500), key: typeof m.key === 'string' ? m.key.slice(0, 4000) : '', images: m.images === true, context: Number(m.context) || undefined, model: typeof m.model === 'string' ? m.model.slice(0, 200) : '' })
+      .catch((e) => { logLine('gateway', { kind: 'add_failed', error: String(e?.message ?? e).slice(0, 200) }); panelNote('I couldn\'t add that service. Check the key and the address, then try again.', true); });
+  } else if (m.type === 'panel_gateway_key' && typeof m.id === 'string' && typeof m.key === 'string') {
+    changeGatewayKey(m.id.slice(0, 24), m.key.slice(0, 4000)).catch(() => panelNote("I couldn't save that key. Try again in a moment.", true));
+  } else if (m.type === 'panel_gateway_refresh' && typeof m.id === 'string') {
+    refreshGateway(m.id.slice(0, 24)).catch(() => panelNote('I couldn\'t read its model list. Check the key and the address.', true));
+  } else if (m.type === 'panel_gateway_remove' && typeof m.id === 'string') {
+    removeGateway(m.id.slice(0, 24)).catch(() => panelNote('I couldn\'t remove it. Try again in a moment.', true));
+  } else if (m.type === 'panel_machine_scan') {
+    scanMachine('panel').catch(() => panelNote("I couldn't scan this computer. Try again in a moment.", true));
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));

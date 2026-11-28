@@ -585,8 +585,10 @@
     // The accounts, then each local server (Ollama, LM Studio, the ones added) and the Add a server row.
     const servers = state.localServers ?? [];
     if (ui.addSent != null && servers.length > ui.addSent) { ui.addSent = null; ui.add = { label: '', url: '', key: '', images: false }; if (ui.key === ADD) ui.key = null; }
-    const accounts = [...state.providers.filter((p) => p.id !== 'local' && (p.on || p.method)), ...servers.map((x) => ({ ...x, server: true })), { id: ADD, add: true }];
-    const { box, nav } = paged('accounts', accounts, (p) => (p.add ? addServerRow() : p.server ? serverRow(p) : el('li', { className: `acct${ui.key === p.id ? ' open' : ''}` },
+    // Services added with an API key (NVIDIA NIM, Groq, any OpenAI-compatible server) are entries of their own.
+    const gateways = (state.gateways ?? []).map((g) => ({ ...g, gateway: true, label: g.name }));
+    const accounts = [...state.providers.filter((p) => p.id !== 'local' && (p.on || p.method)), ...gateways, ...servers.map((x) => ({ ...x, server: true })), { id: ADD, add: true }, { id: GW_ADD, add: true, service: true }];
+    const { box, nav } = paged('accounts', accounts, (p) => (p.service ? addGatewayRow() : p.add ? addServerRow() : p.gateway ? gatewayRow(p) : p.server ? serverRow(p) : el('li', { className: `acct${ui.key === p.id ? ' open' : ''}` },
       el('div', { className: 'setting' },
         // Connected: a lit dot by the name, its word in a tooltip (and for screen readers).
         el('span', { className: 'acct-name' }, p.label, p.on ? el('span', { className: 'led on', role: 'img', 'aria-label': p.method === 'local' ? 'Connected' : 'Signed in', 'data-tip': p.method === 'local' ? 'Connected' : 'Signed in' }) : null),
@@ -604,7 +606,8 @@
     const tabs = [['default', 'Default'], hybrid ? ['hybrid', 'Hybrid'] : null, crew ? ['crew', 'Subagents'] : null, backups ? ['backups', 'Backups'] : null, ['accounts', 'Accounts']].filter(Boolean);
     const t = pageTab('model', tabs, on.length ? 'default' : 'accounts');
     const head = el('div', { className: 'mhead' }, tabRow('Model', 'model-panel', tabs, t, (id) => { ui.tabs.model = id; }));
-    if (t === 'accounts') return [head, tabPanel('model-panel', t, el('div', { className: 'group paged' }, el('div', { className: 'ghead' }, el('p', { textContent: 'Sign in to use their models.' })), box)), foot(null, nav)];
+    const scanned = machineGroup();
+    if (t === 'accounts') return [head, tabPanel('model-panel', t, scanned, el('div', { className: 'group paged' }, el('div', { className: 'ghead' }, el('p', { textContent: 'Sign in to use their models, or add a key of your own.' })), box)), foot(null, nav)];
     return [head, tabPanel('model-panel', t, ...(t === 'hybrid' ? [hybrid] : t === 'crew' ? [crew] : t === 'backups' ? [backups] : [group(null, 'Which AI answers you.', null,
       select ?? el('p', { className: 'empty', textContent: 'Sign in on the Accounts tab first.' }),
       effortRow('default', model, true),
@@ -721,6 +724,78 @@
         el('div', { className: 'keyform' }, field(`${ADD}-key`, 'key', 'API key (optional)', { type: 'password', max: 1000 }), btn('Save', save, { k: `save:${ADD}` })),
         toggle('Its models can see images', 'Most servers don\'t say, so tell me.', a.images, () => { a.images = !a.images; render(`img:${ADD}`); }, `img:${ADD}`)) : null);
   }
+  // A service added with an API key: its key, the models read from it, and Remove. The Add form covers the known
+  // services (NVIDIA NIM, Groq, Mistral, Together, Cerebras, SiliconFlow, Ollama Cloud) and any OpenAI-compatible
+  // address, so a key for anything that speaks OpenAI's API works here.
+  const GW_ADD = 'gateway-add';
+  function gatewayRow(g) {
+    const open = ui.key === `gw:${g.id}`;
+    return el('li', { className: `acct${open ? ' open' : ''}` },
+      el('div', { className: 'setting' },
+        el('span', { className: 'acct-name' }, g.name, g.on ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Key saved', 'data-tip': 'Key saved' }) : null),
+        el('span', { className: 'row-btns' },
+          link('Read models', () => { note(`Reading ${g.name}'s models…`); send({ type: 'panel_gateway_refresh', id: g.id }); }, { k: `gwread:${g.id}`, aria: `Read ${g.name}'s models again` }),
+          armed('Remove', 'Confirm', `gwremove:${g.id}`, `gwremove:${g.id}`, `Remove ${g.name} and its key`))),
+      el('div', { className: 'reveal', 'data-anim': `gw:${g.id}` },
+        el('p', { className: 'sub', textContent: g.company || g.baseUrl }),
+        el('p', { className: 'why wrap', textContent: g.on
+          ? (g.models?.length ? `${g.models.length} model${g.models.length === 1 ? '' : 's'}: pick one on the Default tab.` : "No models yet: read its list again, or add the model's name with Add service.")
+          : (g.note || 'No key saved.') }),
+        open ? keyForm(`gw:${g.id}`, g.name, (key) => send({ type: 'panel_gateway_key', id: g.id, key })) : null,
+        link(open ? 'Cancel' : 'Change key', () => toggleKey(`gw:${g.id}`), { k: `addkey:gw:${g.id}`, aria: `Change the ${g.name} key` }),
+      ));
+  }
+  function addGatewayRow() {
+    const a = ui.gw ?? (ui.gw = { preset: 'nvidia', name: '', url: '', key: '', model: '', images: false });
+    const presets = state.gatewayPresets ?? [];
+    const P = presets.find((x) => x.id === a.preset) ?? presets[0] ?? { id: 'openai-compatible', name: 'Any OpenAI-compatible server', baseUrl: '' };
+    const open = ui.key === GW_ADD;
+    const f = (id, prop, label, o = {}) => el('span', { className: 'px field' }, el('input', {
+      id, value: a[prop], 'aria-label': label, placeholder: o.placeholder ?? label, type: o.type ?? 'text', autocomplete: 'off', spellcheck: false, maxLength: o.max ?? 200,
+      on: { input: (e) => { a[prop] = e.target.value; }, keydown: (e) => { if (e.key === 'Enter') save(); else if (e.key === 'Escape') { e.stopPropagation(); closeKey(); } } } }));
+    const save = () => {
+      const name = (a.name.trim() || P.name).slice(0, 60), url = (a.url.trim() || P.baseUrl).trim();
+      if (!url) return $(`${GW_ADD}-url`)?.focus();
+      send({ type: 'panel_gateway_add', preset: P.id, name, baseUrl: url, key: a.key.trim(), model: a.model.trim(), images: a.images, context: P.context });
+    };
+    return el('li', { className: `acct${open ? ' open' : ''}` },
+      el('div', { className: 'setting' },
+        el('span', { className: 'acct-label', 'data-tip': 'NVIDIA NIM, Groq, Mistral, Together, Cerebras, SiliconFlow, Ollama Cloud or any OpenAI-compatible server.' }, 'A service with a key'),
+        el('span', { className: 'row-btns' }, link(open ? 'Cancel' : 'Add service', () => toggleKey(GW_ADD), { k: `addkey:${GW_ADD}`, aria: open ? 'Cancel adding a service' : 'Add a service with an API key' }))),
+      open ? el('div', { className: 'addserver', 'data-anim': `key-${GW_ADD}` },
+        el('p', { className: 'sub', textContent: 'Service' }),
+        el('span', { className: 'px field select' },
+          el('select', { 'aria-label': 'Service', 'data-k': 'gwpreset', on: { change: (e) => { a.preset = e.target.value; a.url = ''; render(`key-${GW_ADD}`); } } },
+            presets.map((x) => el('option', { value: x.id, textContent: x.name, selected: x.id === P.id })))),
+        P.why ? el('p', { className: 'why wrap', textContent: P.why }) : null,
+        el('div', { className: 'keyform' }, f(`${GW_ADD}-name`, 'name', 'Name', { placeholder: P.name, max: 40 }), f(`${GW_ADD}-url`, 'url', 'Address', { placeholder: P.baseUrl || 'https://…/v1', max: 500 })),
+        el('div', { className: 'keyform' }, f(`${GW_ADD}-key`, 'key', 'API key', { type: 'password', max: 4000 }), btn('Save', save, { k: `save:${GW_ADD}` })),
+        P.link ? el('div', { className: 'links' }, el('a', { href: P.link, target: '_blank', rel: 'noreferrer noopener', textContent: 'Get a key' })) : null,
+        toggle('Its models can see images', 'Most services say so in their model list.', a.images, () => { a.images = !a.images; render(`img:${GW_ADD}`); }, `img:${GW_ADD}`),
+        P.id === 'openai-compatible' ? el('p', { className: 'why wrap', textContent: "No model list? Type a model's name, and it's used as it is." }) : null) : null);
+  }
+  // Scan this computer: local servers it finds (Connect), models already on disk, and the hardware they'd run on.
+  function machineGroup() {
+    const m = state.machine;
+    const scan = () => { note('Scanning this computer…'); send({ type: 'panel_machine_scan' }); };
+    if (!m) return el('div', { className: 'group' },
+      el('div', { className: 'ghead' }, el('p', { textContent: 'Already on this computer' })),
+      el('div', { className: 'setting' }, el('span', {}, 'Local models', el('small', { textContent: 'Ollama, LM Studio, llama.cpp and more' })),
+        el('span', { className: 'row-btns' }, link('Scan', scan, { k: 'machine_scan', aria: 'Scan this computer for local models' }))));
+    const found = [
+      ...(m.local ?? []).filter((x) => !x.added).map((x) => el('div', { className: 'setting' },
+        el('span', {}, x.label, el('small', { textContent: `Running · ${x.baseUrl}` })),
+        el('span', { className: 'row-btns' }, link('Connect', () => act(`machine_connect:${x.id}`), { k: `machine_connect:${x.id}`, aria: `Connect ${x.label}` })))),
+      ...(m.disk ?? []).filter((d) => d.count).map((d) => el('div', { className: 'setting' },
+        el('span', {}, `${d.count} model${d.count === 1 ? '' : 's'} on disk`, el('small', { textContent: d.label })))),
+      m.gpu?.id && m.gpu.id !== 'cpu' ? el('div', { className: 'setting' }, el('span', {}, 'Graphics card', el('small', { textContent: m.gpu.label }))) : null,
+    ].filter(Boolean);
+    return el('div', { className: 'group' },
+      el('div', { className: 'ghead' }, el('p', { textContent: 'Already on this computer' })),
+      el('div', { className: 'setting' }, el('span', {}, 'Local models', el('small', { textContent: found.length ? `${found.length} found` : 'Nothing found by the last scan' })),
+        el('span', { className: 'row-btns' }, link('Scan again', scan, { k: 'machine_scan', aria: 'Scan this computer again' }))),
+      ...found);
+  }
   function appearancePage() {
     const tabs = [['look', 'Look'], ['size', 'Size']], t = pageTab('appearance', tabs);
     const head = el('div', { className: 'mhead' }, tabRow('Appearance', 'look-panel', tabs, t, (id) => { ui.tabs.appearance = id; }));
@@ -775,11 +850,54 @@
       ) : null,
     ];
   }
-  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
+  const TTS_NAMES = { kokoro: 'Kokoro · on this computer', fish: 'Fish Audio', gemini: 'Gemini', espeak: 'eSpeak NG · offline', voicestudio: 'VoiceStudio' };
+  // Kokoro: the local voice recommended first. Its model is about 90 MB, downloaded once; the panel sets it up here.
+  function kokoroRows() {
+    const k = state.kokoro ?? {};
+    const ready = k.ready, busy = k.installing || k.downloading || k.loading;
+    const status = k.error ? k.error
+      : k.downloading ? `Downloading its voice, ${Math.round((k.progress?.progress ?? 0) * 100)}%… (once, about 90 MB)`
+      : k.installing ? 'Installing…'
+      : k.loading ? 'Starting…'
+      : ready ? `Ready${k.device ? ` · ${k.device}` : ''} · free and offline`
+      : k.installed && !k.cached ? 'Installed. Its voice downloads the first time it speaks (about 90 MB).'
+      : 'Not on this computer yet. Set it up once and it speaks for free, offline.';
+    return [
+      el('div', { className: 'setting' },
+        el('span', {}, 'Kokoro', el('small', { className: ready || busy || !k.error ? '' : 'bad', textContent: status, role: k.error ? 'alert' : 'status' })),
+        el('span', { className: 'row-btns' },
+          !ready && !busy ? link(k.installed ? 'Try again' : 'Set up Kokoro', () => act('kokoro_setup'), { k: 'kokoro_setup', aria: 'Set up Kokoro on this computer' }) : null,
+          ready ? link('Check again', () => act('kokoro_check'), { k: 'kokoro_check', aria: 'Check Kokoro again' }) : null)),
+      busy || k.error ? el('p', { className: 'why wrap', textContent: k.error ? `${k.error} The other voices still work, and so does text.` : 'This runs once. You can keep using JARVIS meanwhile.' }) : null,
+      ready ? el('div', { className: 'reveal', 'data-anim': 'kokoro-voice' },
+        el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+        el('span', { className: 'px field select' },
+          el('select', { 'aria-label': 'Kokoro voice', 'data-k': 'kokorovoice', on: { change: (e) => act(`kokorovoice:${e.target.value}`) } },
+            (state.kokoroVoices ?? []).map((v) => el('option', { value: v.id, textContent: `${v.name ?? v.id} · ${v.lang ?? ''}`.trim(), selected: v.id === state.kokoroVoice })))),
+        el('p', { className: 'sub', textContent: 'How fast it talks' }),
+        picks('How fast it talks', [['0.8', 'Slower'], ['1', 'Normal'], ['1.2', 'Faster']], String(state.kokoroSpeed ?? 1), (x) => act(`kokorospeed:${x}`), 'kokorospeed')) : null,
+    ];
+  }
+  // eSpeak NG: offline, every language, a little robotic. It's found on this computer; when it isn't, how to get it.
+  function espeakRows() {
+    const e = state.espeak ?? { ok: false };
+    return [
+      el('div', { className: 'setting' },
+        el('span', {}, 'eSpeak NG', el('small', { className: e.ok ? '' : 'bad', textContent: e.ok ? `Found on this computer${e.version ? ` · ${e.version}` : ''}` : 'Not installed', role: e.ok ? null : 'alert' })),
+        el('span', { className: 'row-btns' }, link(e.ok ? 'Check again' : 'How to install', () => act(e.ok ? 'espeak_check' : 'espeak_install'), { k: e.ok ? 'espeak_check' : 'espeak_install', aria: e.ok ? 'Check eSpeak again' : 'How to install eSpeak NG' }))),
+      e.ok ? null : el('p', { className: 'why wrap', textContent: `To install it: ${e.install ?? ''}` }),
+      e.ok ? el('div', { className: 'reveal', 'data-anim': 'espeak-set' },
+        el('p', { className: 'sub', textContent: 'How fast it talks' }),
+        picks('How fast it talks', [['120', 'Slow'], ['165', 'Normal'], ['210', 'Fast']], String(state.espeakSpeed ?? 165), (x) => act(`espeakspeed:${x}`), 'espeakspeed'),
+        el('p', { className: 'sub', textContent: 'Its voice' }),
+        picks('eSpeak pitch', [['30', 'Deep'], ['48', 'Normal'], ['65', 'Higher']], String(state.espeakPitch ?? 48), (x) => act(`espeakpitch:${x}`), 'espeakpitch')) : null,
+    ];
+  }
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
-    // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
-    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio', hasKey = local || !!state[`${tts}Key`];
+    // from; Gemini has a list of voices and two models; Kokoro, eSpeak NG and VoiceStudio run on this computer and
+    // need no key at all.
+    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts !== 'fish' && tts !== 'gemini', hasKey = local || !!state[`${tts}Key`];
     // Gemini can speak with the key the AI already has (the Model page), until the voice gets one of its own.
     const shared = tts === 'gemini' && hasKey && !!state.geminiShared;
     return [
@@ -793,11 +911,16 @@
         }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs a ${T} key`}.` }),
         el('p', { className: 'sub', textContent: 'Voice provider' }),
         picks('Voice provider', Object.entries(TTS_NAMES), tts, (x) => {
-          if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
+          if ((x === 'fish' || x === 'gemini') && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
           act(`tts:${x}`);
-        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
-        local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
-        local ? el('div', { className: 'reveal', 'data-anim': 'studio-speak' },
+        }, 'tts', {
+          kokoro: 'Recommended: free, offline and natural. Downloads a 90 MB model once.', fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.',
+          gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", espeak: 'Free and offline, in every language. A little robotic.',
+          voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
+        tts === 'kokoro' ? el('div', { className: 'reveal', 'data-anim': 'kokoro' }, kokoroRows()) : null,
+        tts === 'espeak' ? el('div', { className: 'reveal', 'data-anim': 'espeak' }, espeakRows()) : null,
+        tts === 'voicestudio' ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
+        tts === 'voicestudio' ? el('div', { className: 'reveal', 'data-anim': 'studio-speak' },
           el('p', { className: 'sub', textContent: 'How much it speaks' }),
           picks('How much it speaks', [['short', 'Short'], ['medium', 'Medium'], ['full', 'Everything']], state.voice?.studioSpeak ?? 'short', (x) => act(`studiospeak_${x}`), 'studiospeak'),
           el('p', { className: 'why wrap', textContent: 'VoiceStudio is slow. The full answer always shows as text.' })) : null,
@@ -1348,6 +1471,27 @@
         { id: 'lmstudio', label: 'LM Studio', custom: false, baseUrl: null, on: q.has('local'), note: q.has('local') ? "LM Studio isn't running." : '' },
         ...(q.has('local') ? [{ id: 'gpu-box', label: 'GPU box', custom: true, baseUrl: 'http://192.168.1.40:8000/v1', on: true, note: 'None marked as seeing images. Re-add to change.' }] : []),
       ],
+      // Services added with an API key (the Add form picks one of gatewayPresets), what a scan of this computer found,
+      // and the two local voices. Query: ?gw=once|fails, ?scan, ?kokoro=ready|off|busy|error, ?espeak.
+      gateways: q.get('gw') ? [{ id: 'nvidia', provider: 'gw:nvidia', name: 'NVIDIA NIM', company: 'NVIDIA', preset: 'nvidia', baseUrl: 'https://integrate.api.nvidia.com/v1', on: q.get('gw') !== 'fails', at,
+        models: [{ id: 'meta/llama-3.3-70b-instruct', name: 'Llama 3.3 70B', images: false, context: 131072 }, { id: 'nvidia/llama-3.1-nemotron-70b-instruct', name: 'Nemotron 70B', images: false, context: 131072 }] }] : [],
+      gatewayPresets: [
+        { id: 'nvidia', name: 'NVIDIA NIM', company: 'NVIDIA', baseUrl: 'https://integrate.api.nvidia.com/v1', why: 'Many open models, free while you build.', link: 'https://build.nvidia.com', images: false, context: 131072 },
+        { id: 'groq', name: 'Groq', company: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', why: 'Very fast answers.', link: 'https://console.groq.com/keys', images: false, context: 131072 },
+        { id: 'mistral', name: 'Mistral', company: 'Mistral AI', baseUrl: 'https://api.mistral.ai/v1', why: 'Mistral’s own models.', link: 'https://console.mistral.ai/api-keys', images: false, context: 32768 },
+        { id: 'together', name: 'Together', company: 'Together AI', baseUrl: 'https://api.together.xyz/v1', why: 'Open models, hosted.', link: 'https://api.together.ai/settings/api-keys', images: false, context: 32768 },
+        { id: 'openai-compatible', name: 'Any OpenAI-compatible server', company: '', baseUrl: '', why: 'Anywhere that speaks OpenAI’s API, on this computer or not.', link: null, images: false, context: 32768 },
+      ],
+      machine: q.has('scan') ? { at, platform: 'darwin', gpu: { id: 'metal', label: 'Apple M3 Pro, 18 GB' }, cpus: 12, ram: 36,
+        local: [{ id: 'ollama', label: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', known: true, added: false }, { id: 'custom-8080', label: 'llama.cpp', baseUrl: 'http://127.0.0.1:8080/v1', known: false, added: false }],
+        disk: [{ label: 'Ollama', count: 4, size: 9.2 }, { label: 'LM Studio', count: 2, size: 4.1 }], lines: [] } : null,
+      kokoro: q.has('kokoro') ? {
+        ready: q.get('kokoro') === 'ready', installed: q.get('kokoro') !== 'off', cached: q.get('kokoro') !== 'off',
+        loading: q.get('kokoro') === 'busy', downloading: false, installing: false, error: q.get('kokoro') === 'error' ? 'The download stopped halfway. Check your internet, then try again.' : null,
+        device: q.get('kokoro') === 'ready' ? 'cpu' : null, size: '90 MB', installSize: '250 MB', dir: '/Users/you/Library/Application Support/Jarvis/kokoro', gpu: null,
+      } : { ready: false, installed: false, cached: false, loading: false, downloading: false, installing: false, error: null, device: null, size: '90 MB', installSize: '250 MB' },
+      kokoroSpeed: 1,
+      espeak: { ok: q.has('espeak'), version: q.has('espeak') ? '1.52.0' : null, install: 'brew install espeak-ng (or your package manager)' }, espeakSpeed: 165, espeakPitch: 48,
       loggingIn: null,
       recent: [
         { at: at - 20e3, kind: 'did', text: 'Saved to memory' },
@@ -1421,6 +1565,8 @@
       engine: { ok: false, reason: 'engine', message: "VoiceStudio's voice engine isn't ready (CosyVoice): not installed. Pick or install an engine in VoiceStudio, then press Check again." },
     };
     if (q.has('studio')) Object.assign(s, { tts: 'voicestudio', studio: STUDIO[q.get('studio')] ?? STUDIO.on });
+    if (q.get('tts') === 'kokoro' || q.get('tts') === 'espeak') { s.tts = q.get('tts'); if (!q.has('kokoro') && s.tts === 'kokoro') s.kokoro.ready = true; }
+    if (q.has('espeak_ok')) s.espeak = { ...s.espeak, ok: true, version: '1.52.0' };
     if (q.has('uptodate')) s.update.result = { ok: true, at: Date.now() + 60e3 };
     // ?v=0.1.36&from=0.1.35: What's new as it looks just after updating from one version to the other.
     if (q.get('v')) s.version = q.get('v');
@@ -1450,6 +1596,25 @@
         setTimeout(() => window.__panel({ kind: 'state', state: s }), 120);
       }
       if (id === 'lite') { s.lite = !s.lite; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      // Setting up Kokoro: installing, then downloading, then ready, as the sidecar's notes would report it.
+      if (id === 'kokoro_setup') {
+        s.kokoro = { ...s.kokoro, installing: true, error: null, installed: false, cached: false, ready: false };
+        setTimeout(() => window.__panel({ kind: 'state', state: s }), 200);
+        setTimeout(() => { s.kokoro = { ...s.kokoro, installing: false, downloading: true, progress: { progress: 0.42 } }; window.__panel({ kind: 'state', state: s }); }, 1400);
+        setTimeout(() => { s.kokoro = { ...s.kokoro, downloading: false, installed: true, cached: true, ready: true, device: 'cpu' }; window.__panel({ kind: 'state', state: s }); }, 3200);
+      }
+      if (id === 'kokoro_check') { s.kokoro = { ...s.kokoro, ready: true, device: 'cpu' }; setTimeout(() => window.__panel({ kind: 'state', state: s }), 400); }
+      if (id === 'espeak_check' || id === 'espeak_install') { s.espeak = { ...s.espeak, ok: true, version: '1.52.0' }; setTimeout(() => window.__panel({ kind: 'state', state: s }), 400); }
+      if (id.startsWith('kokorovoice:')) { s.kokoroVoice = id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('kokorospeed:')) { s.kokoroSpeed = Number(id.slice(12)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('espeakspeed:')) { s.espeakSpeed = Number(id.slice(11)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('espeakpitch:')) { s.espeakPitch = Number(id.slice(11)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id === 'machine_scan') setTimeout(() => { s.machine = { at: Date.now(), platform: 'darwin', gpu: { id: 'metal', label: 'Apple M3 Pro, 18 GB' }, cpus: 12, ram: 36, local: [{ id: 'ollama', label: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', known: true, added: false }], disk: [{ label: 'Ollama', count: 4, size: 9.2 }], lines: [] }; window.__panel({ kind: 'state', state: s }); }, 900);
+      if (id.startsWith('machine_connect:')) { const x = s.machine?.local.find((v) => v.id === id.slice(16)); if (x) x.added = true; setTimeout(() => window.__panel({ kind: 'state', state: s }), 300); }
+      if (args.msg?.type === 'panel_gateway_add') {
+        const gw = { id: 'added', provider: 'gw:added', name: args.msg.name || 'Added service', company: '', preset: args.msg.preset, baseUrl: args.msg.baseUrl, on: true, at: Date.now(), models: [{ id: args.msg.model || 'test-model', images: args.msg.images, context: 32768 }] };
+        s.gateways = [...s.gateways, gw]; setTimeout(() => window.__panel({ kind: 'state', state: s }), 600);
+      }
       if (id === 'hybrid') { s.hybrid.on = !s.hybrid.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'backups') { s.fallbacks.on = !s.fallbacks.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('effort_')) { const at = id.indexOf(':'); s.efforts[id.slice(7, at)] = id.slice(at + 1); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

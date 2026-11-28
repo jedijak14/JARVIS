@@ -545,9 +545,11 @@
   // the UI: the #fish-link button in index.html reads "Get a free key (affiliate link)".
   const FISH_URL = 'https://fish.audio/?fpr=o3gtlu';
   const TTS = {
+    kokoro: { name: 'Kokoro (recommended)', local: true, kind: 'kokoro' },
     fish: { name: 'Fish Audio', link: FISH_URL, get: 'Get a free key (affiliate link)', note: 'Spoken replies are billed to your own Fish Audio account.', send: 'ob_fishkey' },
     gemini: { name: 'Gemini', link: 'https://aistudio.google.com/apikey', get: 'Get a free key', note: 'Spoken replies are billed to your own Google AI Studio account.', send: 'ob_geminikey' },
-    voicestudio: { name: 'VoiceStudio', local: true },
+    espeak: { name: 'eSpeak NG (offline)', local: true, kind: 'espeak' },
+    voicestudio: { name: 'VoiceStudio', local: true, kind: 'voicestudio' },
   };
   // A row on this step coming or going: grows into its room and fades in, or the reverse, rather than popping.
   function showRow(n, on) {
@@ -569,8 +571,15 @@
     pick: null, prov: null, saving: false, changing: false, // prov: the service picked here, before its key is saved // changing: replacing a key that's already saved
     mode: () => replies.pick ?? (state?.replies === 'voice' ? 'voice' : 'text'),
     tts: () => replies.prov ?? (TTS[state?.tts] ? state.tts : 'fish'),
-    // VoiceStudio has no key: it counts once it's picked and answering.
-    hasKey: (p = replies.tts()) => (TTS[p]?.local ? state?.tts === p && !!state?.studio?.ok : !!state?.[`${p}Key`]),
+    // A local voice needs no key: it counts once it's picked and answering (Kokoro: ready; eSpeak NG: found).
+    hasKey: (p = replies.tts()) => {
+      const t = TTS[p];
+      if (!t?.local) return !!state?.[`${p}Key`];
+      if (state?.tts !== p) return false;
+      if (t.kind === 'kokoro') return !!state?.kokoro?.ready;
+      if (t.kind === 'espeak') return !!state?.espeak?.ok;
+      return !!state?.studio?.ok;
+    },
     // Voice is on with the service shown here.
     on: () => state?.replies === 'voice' && replies.hasKey() && (state?.tts ?? 'fish') === replies.tts(),
     // Live (picked on the brain step) talks back itself in Gemini's voice: no Text or Voice pick, no service, no key
@@ -599,17 +608,34 @@
       showRow($('tts-row'), mode === 'voice');
       look.radios('tts', Object.entries(TTS).map(([id, x]) => [id, x.name]), replies.tts(), replies.provider);
       // VoiceStudio: ready (and its engine), or exactly why not.
-      const vs = t.local && state?.tts === replies.tts() ? state?.studio : null;
-      showRow($('studio-row'), mode === 'voice' && !!t.local);
+      const vs = t.local && t.kind === 'voicestudio' && state?.tts === replies.tts() ? state?.studio : null;
+      showRow($('studio-row'), mode === 'voice' && t.kind === 'voicestudio');
       $('studio-status').textContent = !vs || vs.checking ? 'Checking VoiceStudio…' : vs.ok ? `VoiceStudio is ready${vs.engine ? ` · ${vs.engine}` : ''}` : vs.message || "VoiceStudio isn't available.";
       $('studio-status').className = vs && !vs.checking && !vs.ok ? 'bad' : '';
+      // Kokoro and eSpeak NG: whether it's here (Kokoro: set up, with its download under way), with the one thing to
+      // do about it if it isn't. Both are free and stay on this computer.
+      showRow($('local-row'), mode === 'voice' && !!t.kind && t.kind !== 'voicestudio' && state?.tts === replies.tts());
+      if (t.kind) {
+        const k = state?.kokoro ?? {}, e = state?.espeak ?? {};
+        const localText = t.kind === 'kokoro'
+          ? k.error ? k.error : k.downloading ? `Downloading Kokoro's voice, ${Math.round((k.progress?.progress ?? 0) * 100)}%… (once, about 90 MB)`
+            : k.installing ? 'Setting up Kokoro…' : k.loading ? 'Starting Kokoro…' : k.ready ? `Kokoro is ready${k.device ? ` · ${k.device}` : ''} · free, stays on this computer`
+            : 'Kokoro speaks for free, on this computer. Set it up once (about 90 MB).'
+          : e.ok ? `eSpeak NG is on this computer${e.version ? ` · ${e.version}` : ''} · free, offline` : `eSpeak NG isn't installed. ${e.install ?? ''}`;
+        $('local-status').textContent = localText;
+        $('local-status').className = t.kind === 'kokoro' ? (!k.ready && !k.installing && !k.downloading && !k.loading ? 'bad' : '') : (e.ok ? '' : 'bad');
+        const act = $('local-act');
+        act.hidden = t.kind === 'kokoro' ? !!(k.ready || k.installing || k.downloading || k.loading) : !!e.ok;
+        act.textContent = t.kind === 'kokoro' ? (k.installed ? 'Try again' : 'Set up Kokoro') : 'Copy the install command';
+      }
       // The voices, once it can speak: Gemini's ("Kore · Firm"), or the ones saved in VoiceStudio.
       showRow($('gvoice-row'), mode === 'voice' && t !== TTS.fish && saved);
-      const voices = t.local ? [{ id: 'default', label: 'Engine default' }, ...(vs?.voices ?? []).map((v) => ({ id: v.id, label: v.name }))]
+      const voices = t.kind === 'kokoro' ? (state?.kokoroVoices ?? []).map((v) => ({ id: v.id, label: `${v.name ?? v.id} · ${v.lang ?? ''}`.trim() }))
+        : t.local ? [{ id: 'default', label: 'Engine default' }, ...(vs?.voices ?? []).map((v) => ({ id: v.id, label: v.name }))]
         : (state?.geminiVoices ?? []).map((v) => ({ id: v.id, label: `${v.id} · ${v.style}` }));
       const list = JSON.stringify(voices);
       if ($('gvoice').dataset.list !== list) { $('gvoice').dataset.list = list; $('gvoice').replaceChildren(...voices.map((v) => el('option', { value: v.id, textContent: v.label }))); }
-      const picked = t.local ? vs?.voice ?? 'default' : state?.geminiVoice;
+      const picked = t.kind === 'kokoro' ? state?.kokoroVoice : t.local ? vs?.voice ?? 'default' : state?.geminiVoice;
       if (picked) $('gvoice').value = picked;
       $('fish-link').textContent = t.get ?? '';
       $('fish-note').textContent = t.note ?? '';
@@ -688,11 +714,18 @@
   $('gvoice').addEventListener('change', () => {
     const v = $('gvoice').value;
     if (replies.live()) { state.liveVoice = v; send({ type: 'ob_livevoice', voice: v }); }
+    else if (TTS[replies.tts()].kind === 'kokoro') { state.kokoroVoice = v; send({ type: 'ob_kokorovoice', voice: v }); }
     else if (TTS[replies.tts()].local) { if (state.studio) state.studio.voice = v === 'default' ? null : v; send({ type: 'ob_studiovoice', voice: v }); }
     else { state.geminiVoice = v; send({ type: 'ob_geminivoice', voice: v }); }
   });
   $('find-show').addEventListener('click', () => { invoke('open_settings', { pane: 'taskbar' }); quip('Switch me on under Other system tray icons', 4); });
   $('studio-check').addEventListener('click', () => { if (state?.studio) state.studio = { checking: true, voice: state.studio.voice }; replies.render(); send({ type: 'ob_studiocheck' }); });
+  // Kokoro: set it up (the sidecar downloads it and the guide's state follows along); eSpeak NG: copy the command.
+  $('local-act').addEventListener('click', () => {
+    const t = TTS[replies.tts()];
+    if (t.kind === 'kokoro') { if (state) state.kokoro = { ...state.kokoro, installing: true, error: null }; replies.render(); send({ type: 'ob_kokoro_setup' }); quip('Setting it up!', 3); }
+    else if (t.kind === 'espeak') send({ type: 'ob_espeak_install' });
+  });
   $('fish-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const key = $('fish-input').value.trim();

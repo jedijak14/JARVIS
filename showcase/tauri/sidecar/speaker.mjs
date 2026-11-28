@@ -207,10 +207,12 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   }
   // Kokoro: ready when its model is loaded (or loads now: the first one takes a few seconds and comes from disk).
   async function checkKokoro() {
-    if (!KokoroEngine) { kokoro = { ok: false, reason: 'missing', message: 'Kokoro is not set up yet.' }; local = kokoro; return kokoro; }
+    // No engine yet (its setup hasn't found it): answers, never throws, and says what to do about it.
+    // The holder sidekick.mjs hands in has `engine: null` until Kokoro's setup is found; `loaded` is false then too.
+    if (!KokoroEngine || !KokoroEngine.load) { kokoro = { ok: false, reason: 'missing', message: 'Kokoro is not set up yet. Set it up on the Speaking page in the panel.' }; local = kokoro; return kokoro; }
     if (KokoroEngine.loaded) { kokoro = { ok: true, voices: KokoroEngine.voices, device: KokoroEngine.device }; local = kokoro; return kokoro; }
     if (kokoroLoading) return kokoroLoading;
-    kokoroLoading = KokoroEngine.load().then((r) => {
+    kokoroLoading = Promise.resolve().then(() => KokoroEngine.load()).then((r) => {
       kokoro = r.ok ? { ok: true, voices: r.voices ?? KokoroEngine.voices, device: r.device ?? KokoroEngine.device } : { ok: false, reason: 'load', message: r.message ?? 'Kokoro did not start.' };
       local = kokoro; // the panel reads `local` for whichever local voice is picked
       log('kokoro_status', { ok: kokoro.ok, device: kokoro.device, message: kokoro.message });

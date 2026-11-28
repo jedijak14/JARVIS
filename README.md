@@ -106,10 +106,32 @@ show       ⌃ + ⌥ + S    Ctrl + Shift + S
 - Claude    subscription
 - ChatGPT   subscription
 - Local     Ollama, LM Studio
+- Any key   NVIDIA NIM, Groq, Mistral, Together, Cerebras, SiliconFlow, Ollama Cloud, any OpenAI-compatible server
 ```
 
 - Free Gemini key: [AI Studio](https://aistudio.google.com/apikey)
 - Local models need vision, tool calls, **32k+ context**
+- **Any provider with an API key**: the Model page's *Add service* takes a key for the services above, or any
+  OpenAI-compatible address, and each one shows up beside Claude and Gemini with the models it serves.
+
+## Voice
+
+```md
+# voice.md
+
+- Kokoro       free, offline, on this computer (recommended)
+- eSpeak NG    free, offline, every language
+- VoiceStudio  the VoiceStudio app
+- Fish Audio   key, billed per character
+- Gemini       key or your Gemini sign-in
+```
+
+- **Kokoro** is the local voice Jarvis recommends: natural speech, nothing leaves the computer. The Speaking page sets
+  it up in one click (about 90 MB, once) and offers its voices and speed.
+- **eSpeak NG** is the fallback: tiny, offline, every language. Jarvis finds it if it's installed and shows the command
+  to install it if not.
+- The Model page's *Scan* finds local servers already running (Ollama, LM Studio, llama.cpp), models already on disk
+  and the speech engines on this computer, and offers each one.
 
 ## Safety
 

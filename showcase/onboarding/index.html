@@ -94,6 +94,12 @@
         <span id="studio-status" role="status"></span>
         <button class="link" type="button" id="studio-check">Check again</button>
       </div>
+      <!-- Kokoro (the local voice recommended) and eSpeak NG: no key, their own status and one job (setup, or copy the
+           command that installs it). One row, filled per voice by the guide. -->
+      <div class="tts-row" id="local-row" hidden>
+        <span id="local-status" role="status"></span>
+        <button class="link" type="button" id="local-act">Set up Kokoro</button>
+      </div>
       <div class="tts-row" id="gvoice-row" hidden>
         <label for="gvoice">Voice</label>
         <span class="px field"><select id="gvoice"></select></span>
