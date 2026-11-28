@@ -209,7 +209,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   async function checkKokoro() {
     // No engine yet (its setup hasn't found it): answers, never throws, and says what to do about it.
     // The holder sidekick.mjs hands in has `engine: null` until Kokoro's setup is found; `loaded` is false then too.
-    if (!KokoroEngine || !KokoroEngine.load) { kokoro = { ok: false, reason: 'missing', message: 'Kokoro is not set up yet. Set it up on the Speaking page in the panel.' }; local = kokoro; return kokoro; }
+    if (!KokoroEngine || !KokoroEngine.load) { kokoro = { ok: false, reason: 'missing', message: 'Kokoro is not set up yet.' }; local = kokoro; return kokoro; }
     if (KokoroEngine.loaded) { kokoro = { ok: true, voices: KokoroEngine.voices, device: KokoroEngine.device }; local = kokoro; return kokoro; }
     if (kokoroLoading) return kokoroLoading;
     kokoroLoading = Promise.resolve().then(() => KokoroEngine.load()).then((r) => {

@@ -316,7 +316,7 @@ async function scanMachine(via = 'panel') {
 // ---------- Kokoro: the local voice Jarvis recommends (kokoro.mjs, kokoro-engine.mjs) ----------
 // Its model runs in its own worker process. sidekick.mjs owns it here: made once its setup is found (the scan
 // below), kept warm while it's picked, and closed on quit.
-const kokoro = { engine: null, finding: null, loading: null, installing: false, downloading: false, progress: null, error: null };
+const kokoro = { engine: null, finding: null, loading: null, installing: false, downloading: false, progress: null, error: null, auto: false };
 const kokoroVoice = () => (KOKORO_VOICES.some((v) => v.id === config.kokoroVoice) ? config.kokoroVoice : KOKORO_VOICE);
 // What the speaker talks to: Kokoro's engine, which the scan below makes once kokoro-js and its model are here.
 // (`engine` is null until then; every method answers "not set up" rather than throwing.)
@@ -387,6 +387,16 @@ async function installKokoro() {
   say('Kokoro is ready: a free voice on this computer. I can talk in it whenever you like.', 'happy');
   panelNote('Kokoro is ready. Pick it on the Speaking page and press Listen.');
 }
+// The setup guide's promise: Kokoro is found on this computer, and if it isn't, it's set up and downloaded once,
+// by itself, as soon as the voice step picks it (never twice, and never when npm can't install it).
+async function autoKokoro() {
+  if (kokoro.auto || kokoro.installing || kokoro.downloading) return;
+  kokoro.auto = true;
+  const f = await findKokoro().catch(() => null);
+  if (f?.installed && f?.cached) return findKokoro({ load: true });
+  say('Kokoro is not on this computer yet, so I\'m setting it up. It takes a minute, and your other voices work meanwhile.', 'determined');
+  await installKokoro();
+}
 const kokoroState = () => {
   const f = kokoro.finding, e = kokoro.engine;
   return {
@@ -415,6 +425,8 @@ const speech = createSpeaker({
     // A local voice that's missing or broke: said at once (it's theirs to fix), and the panel shows what to do.
     if (what?.provider === 'kokoro' || what?.provider === 'espeak') {
       if (Date.now() - voiceProblemAt < 60_000) return;
+      // Still getting it: a text reply is expected until it's ready, not a problem to fix.
+      if (what.provider === 'kokoro' && (kokoro.installing || kokoro.downloading)) return say('Kokoro is still getting set up. Replies are text until it\'s ready.', 'determined');
       voiceProblemAt = Date.now();
       if (panelOpen) { panel(); obState(); }
       const name = TTS[what.provider].name;
@@ -447,8 +459,9 @@ function aimSpeaker(id) {
 async function useTts(id, key) {
   aimSpeaker(id);
   if (TTS[id]?.local) {
-    // Kokoro loads in the background the first time it's picked (a few seconds from disk, nothing to download).
-    if (id === 'kokoro') findKokoro({ load: true }).then(() => menu()).catch(() => {});
+    // Kokoro loads in the background the first time it's picked (a few seconds from disk, nothing to download); in
+    // the setup guide, a computer without it gets it downloaded, which is what the guide promises.
+    if (id === 'kokoro') findKokoro({ load: true }).then(() => { if (onboarding) return autoKokoro(); }).catch(() => {});
     return;
   }
   if (key === undefined) [key, ttsKeys[id]] = await voiceKey(id).catch(() => [null, false]);
@@ -2135,15 +2148,17 @@ async function setTts(id) {
   await useTts(id);
   menu(); if (onboarding) obState();
   if (TTS[id].local) {
-    const ready = id === 'voicestudio' ? await studioReady() : await localReady(id);
-    if (!ready) return;
+    if (!(await studioReady())) return;
     if (!VOICE_ON()) return say(`${TTS[id].name} is ready. Turn on Voice and text to hear it.`, 'happy');
   }
   if (VOICE_ON() && !speakLine('This is how I sound.')) return; // not ready yet: its state says why
 }
 
-// VoiceStudio checked now; when it isn't ready, the reason is said (and shown where it was asked from).
+// The local voice picked, checked now; when it isn't ready, the reason is said (and shown where it was asked from):
+// VoiceStudio's own, or Kokoro's ("set it up", with the setup started in the guide) and eSpeak's ("install it with …").
 async function studioReady() {
+  const id = tts().id;
+  if (id === 'kokoro' || id === 'espeak') return localReady(id);
   const s = await speech.checkLocal();
   menu(); if (onboarding) obState();
   if (s.ok) return true;
@@ -2157,6 +2172,9 @@ async function localReady(id) {
   menu(); if (onboarding) obState();
   if (s.ok) return true;
   if (id === 'kokoro') {
+    // The setup guide promised it: the download starts here rather than telling them to go and set it up (its own
+    // line, from autoKokoro, says so once).
+    if (onboarding) { autoKokoro().catch(() => {}); return false; }
     const text = kokoro.finding && !kokoro.finding.installed
       ? 'Kokoro is not set up on this computer yet. Set it up on the Speaking page in the panel, or I speak in another voice.'
       : (s.message ?? 'Kokoro did not start.');
