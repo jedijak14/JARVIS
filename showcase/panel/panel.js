@@ -578,10 +578,15 @@
   function modelPage() {
     const on = state.providers.filter((p) => p.on);
     const model = state.model ? `${state.model.provider}:${state.model.id}` : '';
-    const select = on.length ? el('span', { className: 'px field select' },
+    // Services added with an API key are picked here too, each as a group of its own (and a loopback server that took
+    // no key counts as connected).
+    const gws = (state.gateways ?? []).filter((g) => g.on && g.models?.length);
+    const select = on.length || gws.length ? el('span', { className: 'px field select' },
       el('select', { 'aria-label': 'Model', 'data-k': 'model', on: { change: (e) => act(`model:${e.target.value}`) } },
         model ? null : el('option', { value: '', textContent: 'Pick a model', disabled: true, selected: true }),
-        modelOptgroups(model))) : null;
+        modelOptgroups(model),
+        gws.map((g) => el('optgroup', { label: g.name },
+          g.models.map((m) => el('option', { value: `${g.provider}:${m.id}`, textContent: m.name ?? m.id, selected: model === `${g.provider}:${m.id}` })))))) : null;
     // The accounts, then each local server (Ollama, LM Studio, the ones added) and the Add a server row.
     const servers = state.localServers ?? [];
     if (ui.addSent != null && servers.length > ui.addSent) { ui.addSent = null; ui.add = { label: '', url: '', key: '', images: false }; if (ui.key === ADD) ui.key = null; }
@@ -609,7 +614,7 @@
     const scanned = machineGroup();
     if (t === 'accounts') return [head, tabPanel('model-panel', t, scanned, el('div', { className: 'group paged' }, el('div', { className: 'ghead' }, el('p', { textContent: 'Sign in to use their models, or add a key of your own.' })), box)), foot(null, nav)];
     return [head, tabPanel('model-panel', t, ...(t === 'hybrid' ? [hybrid] : t === 'crew' ? [crew] : t === 'backups' ? [backups] : [group(null, 'Which AI answers you.', null,
-      select ?? el('p', { className: 'empty', textContent: 'Sign in on the Accounts tab first.' }),
+      select ?? el('p', { className: 'empty', textContent: 'Sign in on the Accounts tab first, or add a service with your own key.' }),
       effortRow('default', model, true),
       toggle('Lite mode', 'For small or local models. Fewer features.', state.lite, () => act('lite'), 'lite'))]))];
   }

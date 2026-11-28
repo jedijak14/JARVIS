@@ -412,6 +412,15 @@ const speech = createSpeaker({
       if (panelOpen) panel();
       return say(`${what.message} Replies are text until then; I won't switch to a paid voice on my own.`, 'concerned');
     }
+    // A local voice that's missing or broke: said at once (it's theirs to fix), and the panel shows what to do.
+    if (what?.provider === 'kokoro' || what?.provider === 'espeak') {
+      if (Date.now() - voiceProblemAt < 60_000) return;
+      voiceProblemAt = Date.now();
+      if (panelOpen) { panel(); obState(); }
+      const name = TTS[what.provider].name;
+      const fix = what.provider === 'kokoro' ? 'Set it up on the Speaking page in the panel.' : `Install it with ${ESPEAK_INSTALL[process.platform] ?? ESPEAK_INSTALL.linux}.`;
+      return say(`${name} isn't working right now${what.reason === 'missing' ? ' (it isn\'t on this computer)' : ''}. ${fix} Replies are text until then.`, 'concerned');
+    }
     if (Date.now() - voiceProblemAt < 10 * 60_000) return;
     voiceProblemAt = Date.now();
     say(voiceProblemText(what, tts().name), 'concerned');
@@ -785,13 +794,17 @@ async function gatewayCreds(g) {
 }
 
 // Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits).
-const canRun = (p, id) => !!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k));
+// A service added with a key is its own provider: its model rows resolve their key to 'gw:<id>', which is what
+// signedIn says for it (no other provider's key is ever used).
+const canRun = (p, id) => (isGateway(p)
+  ? !!signedIn.get(p) && getModelsForProvider(p).some((m) => m.id === id)
+  : !!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k)));
 const runnable = (p) => getModelsForProvider(p).filter((m) => canRun(p, m.id));
 function ensureModel() {
   if (config.provider && getModel(config.model) && canRun(config.provider, config.model)) return true;
   // A local model stays picked while its server is closed; the request says to open it.
   if (config.provider === 'local' && parseLocalModelId(config.model ?? '') && signedIn.get('local')) return true;
-  const p = ['anthropic', 'openai', 'gemini', ...MENU_PROVIDERS].find((x) => runnable(x).length);
+  const p = ['anthropic', 'openai', 'gemini', ...MENU_PROVIDERS, ...gatewayList().map(gwProviderId)].find((x) => runnable(x).length);
   if (!p) return false;
   config.provider = p;
   config.model = fallbackModel([config.lastModels?.[p], FAST[p], getDefaultModel(p).id], (id) => canRun(p, id), runnable(p));
@@ -2075,9 +2088,10 @@ function setLook(l) {
   config.look = l; saveConfig();
   agentStale = true; // its name is in the prompt
   // Each look has its own voice with every service.
+  // Kokoro's voice and eSpeak's accent are the user's, not the look's: a new look keeps them.
   if (tts().id === 'fish') speech.setVoice(lookVoice());
   else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
-  else speech.setLocalVoice(studioVoice());
+  else if (tts().id === 'voicestudio') speech.setLocalVoice(studioVoice());
   ui({ kind: 'look', look: l }); menu();
   // Spoken only: the picker shows the words. Not over a reply, and a quick run of picks only says the last one.
   if (changed && VOICE_ON() && !busy) {
@@ -2589,6 +2603,8 @@ function panelState() {
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
     model: current ? { provider: config.provider, id: config.model, name: current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
+    // The built-in providers. A service added with an API key is picked in its own group on the Default tab, and its
+    // key is changed and removed on the Accounts tab, so it isn't listed twice here.
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
       const on = !!signedIn.get(p);

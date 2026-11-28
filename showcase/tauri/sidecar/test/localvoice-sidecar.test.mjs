@@ -47,9 +47,9 @@ function start(home) {
     async panel(from = out.length) { send({ type: 'panel_open' }); return (await next((m) => m.type === 'panel' && m.msg?.kind === 'state', 'panel state', from)).msg.state; },
     // State after a menu click: the next panel state, which is what the panel redraws from.
     async click(id) { const from = out.length; send({ type: 'menu', id }); return next((m) => m.type === 'panel' && m.msg?.kind === 'state', `state after ${id}`, from); },
-    async stale(id) { // a menu click that answers with a note instead of state (something went wrong): the next state
+    async stale(id, { note = true } = {}) { // a menu click whose answer is a note (something went wrong) and/or a state
       const from = out.length; send({ type: 'menu', id });
-      return { note: (await next((m) => m.type === 'panel' && m.msg?.kind === 'note', `a note after ${id}`, from, 20000)).msg,
+      return { note: note ? (await next((m) => m.type === 'panel' && m.msg?.kind === 'note', `a note after ${id}`, from, 20000)).msg : null,
         state: (await next((m) => m.type === 'panel' && m.msg?.kind === 'state', `state after ${id}`, from, 20000)).msg.state };
     },
     async panelNote(from, pred = () => true) { return (await next((m) => m.type === 'panel' && m.msg?.kind === 'note' && pred(m.msg), 'a note', from, 20000)).msg; },
@@ -133,6 +133,13 @@ try {
     assert.equal(gw[0].on, true, 'its key is saved');
     assert.deepEqual(gw[0].models.map((m) => m.id), ['meta/llama-3.3-70b-instruct', 'nvidia/nemotron-4-340b-instruct']);
     assert.ok(authText(home).includes('gw:stub-nim'), 'the key is stored under the gateway id');
+
+    // Its models are the ones pickable: choosing one makes it the model in use (its key stays its own).
+    const picked = await s.stale(`model:gw:stub-nim:meta/llama-3.3-70b-instruct`, { note: false });
+    assert.equal(picked.state.model?.provider, 'gw:stub-nim', 'the picked model is the gateway\'s');
+    assert.equal((await saved(s, (c) => c.provider === 'gw:stub-nim', 'the gateway model is picked')).model, 'meta/llama-3.3-70b-instruct');
+    const row = (await s.panel()).gateways.find((g) => g.id === 'stub-nim');
+    assert.equal(row.used, true, 'and the Accounts tab shows it in use');
 
     // Read again on demand.
     const readFrom = s.out.length;
