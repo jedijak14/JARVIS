@@ -1,10 +1,10 @@
 # Jarvis Relay (Vercel app)
 
-This folder is an optional, self-hosted Vercel preview of **Secure Jarvis Relay**. The UI currently uses “Jarvis Relay” as a working label; the final product name and domain have not been selected. It contains a web workspace for cloud chat, Mermaid/HTML artifacts, and desktop task submission. No matching Vercel project or live deployment has been created for this repository yet.
+This folder is an optional, self-hosted Vercel preview of **Secure Jarvis Relay**. The UI currently uses “Jarvis Relay” as a working label; the final product name and domain have not been selected. It contains a web workspace for cloud chat, Mermaid/HTML artifacts, and desktop task submission. A Vercel project named `jarvis-relay` is linked to this repository with `cloud` as its root directory, but the first deployment and environment credentials are not configured yet; there is no live Relay URL.
 
-## Deploy to your own Vercel project
+## Deploy to Vercel
 
-1. Create a Vercel project linked to this repository and set **Root Directory** to `cloud` (framework preset: **Other**; Node.js 22).
+1. Open the existing `jarvis-relay` project, or create a separate Vercel project linked to this repository with **Root Directory** set to `cloud` (framework preset: **Other**; Node.js 22).
 2. Connect an Upstash Redis database with its REST API enabled. In that Vercel project's Environment Variables, set either:
    - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`, or
    - the Vercel KV aliases `KV_REST_API_URL` and `KV_REST_API_TOKEN`.
