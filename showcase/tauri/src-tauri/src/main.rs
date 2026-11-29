@@ -7,6 +7,7 @@
 mod fullscreen;
 #[cfg(target_os = "linux")]
 mod linux;
+mod session;
 mod sidecar;
 #[cfg(target_os = "macos")]
 mod snapshot;
@@ -1986,6 +1987,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             fullscreen::watch(app.handle().clone());
             spawn_sidecar(app.handle());
+            session::watch(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

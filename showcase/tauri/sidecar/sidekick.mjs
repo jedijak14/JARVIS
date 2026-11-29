@@ -19,7 +19,7 @@ import {
 } from '@kenkaiiii/gg-core';
 import { execFile, execFileSync, fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -27,7 +27,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   addFact, applySynced, syncSnapshot, DIR as STORE_DIR, repeatLabel, startOfDay, applyFold, approxTokens, archiveFolded, clearFacts, clearFinished, compactTrigger, fitContext, flushWrites, forgetFact, isSummary, listItems, listFacts, nextDue, pickFacts, planFold,
-  touchFacts, forDisk, forProvider, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
+  touchFacts, forDisk, forProvider, forTextOnlyModel, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
 } from './store.mjs';
 import { foldInput, foldPrompt, memoryFacts, oneAtATime, oneShot, parseBrain, parseSkill, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
@@ -64,11 +64,13 @@ import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
+import { canPollRelay, createRelayClient, newDeviceCredentials, normalizeRelayUrl, shouldSkipAllow, unpairRelayDevice } from './relay.mjs';
+import { createRelayJournal } from './relay-journal.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
 import { canCircle, canSnap, cleanMics, highlightChord, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
 import { openAuth, accountKeys, fallbackModel, isOwnProvider, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
-import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, withWindow } from './local.mjs';
+import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, modelCapabilityNote, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, toolsForModel, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
 import { detailsText, explain } from './errors.mjs';
 import { aboutJarvis } from './about.mjs';
@@ -158,6 +160,7 @@ const DEFAULTS = {
   kokoroVoice: null, // the Kokoro voice picked (kokoro.mjs VOICES); null is af_heart
   kokoroSpeed: 1, espeakSpeed: 165, espeakPitch: 48, // how fast the local voices talk
   gateways: [], // endpoints added with an API key, each its own provider (gateways.mjs): NVIDIA NIM, Groq, any server
+  relayUrl: '', relayPaired: false, // Relay origin and whether its bearer plus separate lock-attestation credential are in the OS secret store
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
@@ -275,7 +278,233 @@ async function voiceKey(id) {
   return shared ? [shared, 'shared'] : [null, false];
 }
 const secrets = createSecrets({ hands: process.env.JARVIS_HANDS || '', dataDir: DATA_DIR });
+const relayJournal = createRelayJournal({ dataDir: DATA_DIR, read: (file) => readJson(file), write: (file, value) => writeJson(file, value) });
+let relayDevice = null, relayPairing = null, relayUnlocked = false, relayError = '', relayLastMessage = '';
+let relayOsLocked = true, relaySessionStatus = 'unknown', relayPresenceState = 'locked';
+let relayPollTimer = null, relayPairTimer = null, relayHeartbeatTimer = null, relayPresenceTimer = null, relayPolling = false, relayCurrentTask = null;
+let activeRemoteTask = null; // remote turns always ask before risky actions, even if Skip Allow is enabled locally
 let voiceProblemAt = 0;
+const RELAY_PRESENCE_INTERVAL_MS = 6_000;
+
+const relayPanelState = () => ({
+  url: config.relayUrl || '', paired: !!config.relayPaired, unlocked: relayUnlocked,
+  sessionLocked: relayOsLocked, sessionStatus: relaySessionStatus,
+  pairing: relayPairing ? { code: relayPairing.code, expiresAt: relayPairing.expiresAt } : null,
+  working: !!relayCurrentTask, error: relayError, message: relayLastMessage,
+});
+const relaySchedulePairCheck = (delay = 0) => {
+  clearTimeout(relayPairTimer);
+  if (!relayPairing) return;
+  relayPairTimer = setTimeout(() => pollRelayPairing().catch(() => {}), delay);
+  relayPairTimer.unref?.();
+};
+async function startRelayPairing(value) {
+  if (config.relayPaired) throw new Error('This computer is already paired. Forget it before pairing again.');
+  if (relayPairing && relayPairing.expiresAt > Date.now()) { panelNote(`Enter ${relayPairing.code} on your Relay website to finish pairing.`); return; }
+  const baseUrl = normalizeRelayUrl(value);
+  const device = newDeviceCredentials();
+  const deviceName = String(os.hostname() || 'Jarvis desktop').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 64) || 'Jarvis desktop';
+  const client = createRelayClient(baseUrl);
+  const created = await client.startPair({ ...device, deviceName });
+  config.relayUrl = baseUrl; saveConfig();
+  relayPairing = { ...device, deviceName, baseUrl, id: created.id, code: created.code, pollToken: created.pollToken, expiresAt: Date.now() + Number(created.expiresIn || 600) * 1000 };
+  relayError = ''; relayLastMessage = 'Waiting for the one-time code to be entered in your browser.';
+  panelNote(`Pairing code: ${created.code}. Enter it on your Jarvis Relay website within 10 minutes.`);
+  panel(); relaySchedulePairCheck(1500);
+}
+async function pollRelayPairing() {
+  const pairing = relayPairing;
+  if (!pairing) return;
+  if (pairing.expiresAt <= Date.now()) {
+    relayPairing = null; relayError = 'That pairing code expired. Start again to get a new one.'; relayLastMessage = '';
+    panel(); return;
+  }
+  try {
+    const status = await createRelayClient(pairing.baseUrl).pairStatus({ id: pairing.id, pollToken: pairing.pollToken });
+    if (status.status === 'claimed' && status.deviceId === pairing.deviceId) {
+      const saved = {
+        baseUrl: pairing.baseUrl, deviceId: pairing.deviceId, deviceToken: pairing.deviceToken,
+        attestationToken: pairing.attestationToken, presenceVersion: 0,
+        deviceName: status.deviceName || pairing.deviceName,
+      };
+      await secrets.set('jarvis-relay-device', JSON.stringify(saved));
+      relayDevice = saved; config.relayPaired = true; config.relayUrl = pairing.baseUrl; saveConfig();
+      relayPairing = null; relayError = ''; relayLastMessage = 'Paired. Unlock Relay when this computer is ready to receive tasks.';
+      panelNote('This computer is paired. Unlock Relay when you are ready to let queued tasks run here.'); panel(); return;
+    }
+    relayError = ''; relayLastMessage = 'Waiting for browser pairing.';
+  } catch (error) {
+    if (error?.status === 404 || error?.status === 410) {
+      relayPairing = null; relayError = 'That pairing code expired. Start again to get a new one.'; relayLastMessage = '';
+      panel(); return;
+    }
+    relayError = String(error?.message ?? 'Could not check pairing status.');
+  }
+  panel(); relaySchedulePairCheck(3500);
+}
+async function readRelayDevice({ allowLegacy = false } = {}) {
+  const raw = await secrets.get('jarvis-relay-device');
+  if (!raw) throw new Error('The saved Relay pairing is missing. Pair this computer again.');
+  let saved;
+  try { saved = JSON.parse(raw); } catch { throw new Error('The saved Relay pairing could not be read. Pair this computer again.'); }
+  if (!saved || !/^[a-f0-9]{32}$/.test(saved.deviceId ?? '') || !/^[A-Za-z0-9_-]{40,60}$/.test(saved.deviceToken ?? '')) throw new Error('The saved Relay pairing is invalid. Pair this computer again.');
+  if (!allowLegacy && !/^[A-Za-z0-9_-]{40,60}$/.test(saved.attestationToken ?? '')) throw new Error('This pairing predates desktop lock checks. Forget this desktop and pair it again.');
+  saved.presenceVersion = Number.isSafeInteger(saved.presenceVersion) && saved.presenceVersion >= 0 ? saved.presenceVersion : 0;
+  saved.baseUrl = normalizeRelayUrl(saved.baseUrl || config.relayUrl);
+  return saved;
+}
+function scheduleRelayPoll(delay = 0) {
+  clearTimeout(relayPollTimer); relayPollTimer = null;
+  if (!canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) return;
+  relayPollTimer = setTimeout(() => { relayPollTimer = null; pollRelayTasks().catch(() => {}); }, delay);
+  relayPollTimer.unref?.();
+}
+function relayClient(device = relayDevice) { return createRelayClient(device?.baseUrl || config.relayUrl); }
+async function publishRelayPresence(device, state) {
+  if (!device?.attestationToken) throw new Error('The desktop lock-attestation credential is missing. Pair this computer again.');
+  if (state !== relayPresenceState) {
+    device.presenceVersion = (Number.isSafeInteger(device.presenceVersion) ? device.presenceVersion : 0) + 1;
+    relayPresenceState = state;
+    await secrets.set('jarvis-relay-device', JSON.stringify(device));
+  }
+  return relayClient(device).presence(device, { state, version: device.presenceVersion });
+}
+function scheduleRelayPresence(delay = RELAY_PRESENCE_INTERVAL_MS) {
+  clearTimeout(relayPresenceTimer); relayPresenceTimer = null;
+  if (!canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) return;
+  relayPresenceTimer = setTimeout(async () => {
+    relayPresenceTimer = null;
+    const device = relayDevice;
+    try {
+      if (!canPollRelay({ paired: !!device, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) return;
+      await publishRelayPresence(device, 'unlocked');
+      relayError = '';
+    } catch (error) {
+      relayError = String(error?.message ?? 'Could not renew the desktop unlock attestation.');
+    } finally {
+      panel();
+      scheduleRelayPresence(RELAY_PRESENCE_INTERVAL_MS);
+    }
+  }, delay);
+  relayPresenceTimer.unref?.();
+}
+function startRelayHeartbeat() {
+  clearInterval(relayHeartbeatTimer);
+  relayHeartbeatTimer = setInterval(() => {
+    if (!relayCurrentTask || !relayDevice) return;
+    relayClient().heartbeat(relayDevice, { id: relayCurrentTask.id, leaseToken: relayCurrentTask.leaseToken })
+      .catch((error) => { relayError = String(error?.message ?? 'Could not renew the active task lease.'); panel(); });
+  }, 30_000);
+  relayHeartbeatTimer.unref?.();
+}
+async function acknowledgeRelayTask(task, receipt) {
+  if (!relayDevice) return false;
+  try {
+    await relayClient().ack(relayDevice, { id: task.id, leaseToken: task.leaseToken, status: receipt.state === 'failed' ? 'failed' : 'completed', result: receipt.result ?? '', error: receipt.error ?? '' });
+    relayError = ''; return true;
+  } catch (error) {
+    relayError = `${String(error?.message ?? 'Could not sync the task result.')}. Jarvis will safely retry its receipt later.`;
+    return false;
+  }
+}
+async function receiveRelayTask(task) {
+  if (!relayDevice) return;
+  const previous = relayJournal.get(task.id);
+  if (previous?.state === 'running') {
+    const receipt = { state: 'failed', result: '', error: 'Jarvis restarted while this task was running. It was not repeated to avoid duplicate desktop actions. Review it and queue it again if needed.' };
+    await relayJournal.finished(task.id, receipt);
+    await acknowledgeRelayTask(task, receipt); return;
+  }
+  if (previous?.state === 'completed' || previous?.state === 'failed') {
+    await acknowledgeRelayTask(task, previous); return;
+  }
+  await relayJournal.started(task.id);
+  relayCurrentTask = { id: task.id, leaseToken: task.leaseToken };
+  relayLastMessage = 'Working on a queued task. Local confirmations still apply.';
+  panel(); startRelayHeartbeat();
+  try {
+    await enqueue(task.prompt, { remoteTask: { id: task.id, leaseToken: task.leaseToken } });
+  } catch (error) {
+    relayError = String(error?.message ?? 'The queued task did not finish.');
+  }
+}
+async function pollRelayTasks() {
+  if (!canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked, polling: relayPolling })) return;
+  if (busy || queued || onboarding || intro) { scheduleRelayPoll(5000); return; }
+  relayPolling = true;
+  try {
+    const result = await relayClient().poll(relayDevice);
+    relayError = '';
+    if (result.tasks?.length && canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) await receiveRelayTask(result.tasks[0]);
+    else relayLastMessage = 'Connected. No queued tasks.';
+  } catch (error) {
+    relayError = String(error?.message ?? 'Could not reach Jarvis Relay.');
+    if (error?.status === 423) {
+      await setRelayUnlocked(false, { notify: false, message: 'The desktop unlock proof expired. Relay is locked; unlock it again to resume.' });
+    } else if (error?.status === 401) {
+      relayUnlocked = false; config.relayPaired = false; saveConfig();
+      await secrets.delete('jarvis-relay-device').catch(() => {}); relayDevice = null;
+      relayLastMessage = 'Pairing was revoked. Pair this computer again.';
+    }
+  } finally {
+    relayPolling = false; panel();
+    if (relayUnlocked) scheduleRelayPoll(relayError ? 20_000 : 10_000);
+  }
+}
+async function setRelayUnlocked(on, { notify = true, message = '' } = {}) {
+  if (!on) {
+    const device = relayDevice;
+    relayUnlocked = false;
+    clearTimeout(relayPollTimer); relayPollTimer = null;
+    clearTimeout(relayPresenceTimer); relayPresenceTimer = null;
+    if (device) {
+      try { await publishRelayPresence(device, 'locked'); }
+      catch (error) { relayError = String(error?.message ?? 'Could not notify Relay that this desktop is locked.'); }
+    }
+    if (!relayCurrentTask) relayDevice = null;
+    relayLastMessage = message || (relayCurrentTask ? 'Locked to new tasks. The current task will finish.' : 'Locked. Queued tasks will wait.');
+    if (notify) panelNote(relayLastMessage);
+    panel(); return;
+  }
+  if (!config.relayPaired) throw new Error('Pair this computer with a Relay website first.');
+  if (relayOsLocked) throw new Error(relaySessionStatus === 'unknown' ? 'Jarvis cannot verify that the desktop session is unlocked. Relay stays locked.' : 'Unlock the computer session before unlocking Relay.');
+  if (!relayDevice) relayDevice = await readRelayDevice();
+  await publishRelayPresence(relayDevice, 'unlocked');
+  relayUnlocked = true; relayError = ''; relayLastMessage = 'Connected. Checking for queued tasks.';
+  panelNote('Relay unlocked. Queued tasks can run here; risky actions still ask for local confirmation.');
+  panel(); scheduleRelayPresence(); scheduleRelayPoll();
+}
+async function handleRelaySystemState(message) {
+  const wasLocked = relayOsLocked, previousStatus = relaySessionStatus;
+  relayOsLocked = message?.available !== true || message?.locked !== false;
+  relaySessionStatus = message?.available === true ? (message?.locked === true ? 'locked' : 'unlocked') : 'unknown';
+  const changed = wasLocked !== relayOsLocked || previousStatus !== relaySessionStatus;
+  if (relayOsLocked) {
+    const why = message?.reason === 'sleep'
+      ? 'The computer slept. Relay is locked; unlock it again after signing in.'
+      : relaySessionStatus === 'unknown'
+        ? 'The desktop session lock state could not be verified. Relay stays locked.'
+        : 'The computer session is locked. Relay is locked; queued tasks will wait.';
+    if (activeRemoteTask) controller?.abort();
+    if (relayUnlocked || relayCurrentTask || relayDevice) await setRelayUnlocked(false, { notify: false, message: why });
+    else if (changed || message?.reason === 'sleep') relayLastMessage = why;
+  } else if (!relayUnlocked && changed) {
+    relayLastMessage = 'The desktop session is unlocked. Unlock Relay here to resume queued tasks.';
+  }
+  if (changed || message?.reason === 'sleep') panel();
+}
+async function forgetRelayPairing() {
+  if (relayCurrentTask) throw new Error('Wait for the current Relay task to finish before unpairing.');
+  const device = relayDevice || await readRelayDevice({ allowLegacy: true });
+  await unpairRelayDevice(device);
+  await secrets.delete('jarvis-relay-device');
+  relayUnlocked = false; relayDevice = null; relayPresenceState = 'locked'; config.relayPaired = false; saveConfig();
+  clearTimeout(relayPollTimer); relayPollTimer = null;
+  clearTimeout(relayPresenceTimer); relayPresenceTimer = null;
+  relayLastMessage = 'This desktop was unpaired. Queued tasks were cancelled.'; relayError = '';
+  panelNote('This computer is unpaired. Queued tasks for it were cancelled.'); panel();
+}
+
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
 // and model's are only made once.
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
@@ -733,8 +962,14 @@ async function measureLocal(id) {
   if (note) { say(note, 'concerned'); panelNote(note, true); }
 }
 const HOW_TO_GET = { ollama: ' Open it (get it at ollama.com), then try again.', lmstudio: ' Open it (get it at lmstudio.ai), turn on its server (Developer → Start Server), then try again.' };
-const connectedNote = (s, r) => (r.models.length ? `${s.label} is connected: ${r.models.length} model${r.models.length === 1 ? '' : 's'} that can see your screen.`
-  : `${s.label} is connected, but I can't use any of its models yet. ${noModelsNote(s, r.all)}`);
+const connectedNote = (s, r) => {
+  if (!r.models.length) return `${s.label} is connected, but I can't use any of its models yet. ${noModelsNote(s, r.all)}`;
+  const images = r.models.filter((m) => m.supportsImages === true).length;
+  const capability = images
+    ? `${images} vision-capable model${images === 1 ? '' : 's'}.`
+    : 'no vision-capable models. Text tools work; screenshots and photos need a vision-capable model.';
+  return `${s.label} is connected: ${r.models.length} tool-capable model${r.models.length === 1 ? '' : 's'}; ${capability}`;
+};
 async function connectServer(id) {
   const s = servers().find((x) => x.id === id);
   if (!s) return;
@@ -879,7 +1114,8 @@ async function gatewayCreds(g) {
 // signedIn says for it (no other provider's key is ever used).
 const canRun = (p, id) => (isGateway(p)
   ? !!signedIn.get(p) && getModelsForProvider(p).some((m) => m.id === id)
-  : !!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k)));
+  // Local models are registered only when they support tool calling; image support gates only image input tools.
+  : !!signedIn.get(p) && (p === 'local' || seesImages(p, id)) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k)));
 const runnable = (p) => getModelsForProvider(p).filter((m) => canRun(p, m.id));
 function ensureModel() {
   if (config.provider && getModel(config.model) && canRun(config.provider, config.model)) return true;
@@ -1028,7 +1264,7 @@ let turnVoice = null;
 const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
-  allowActions: () => config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, ask, openUrl, userName,
+  allowActions: () => config.allowActions, skipAllow: () => shouldSkipAllow({ remote: !!activeRemoteTask, allowActions: config.allowActions, skipAllow: config.skipAllow }), ask, openUrl, userName,
   ui: (m) => { if (!liveCall.holdDraw(m)) ui(m); },
   speak: (line) => { if (liveCall.open) return liveCall.say(); if (!turnVoice) return false; turnVoice.say(line); return true; },
   onHandoff: (task) => { activity.handoff(task); panel(); },
@@ -1067,7 +1303,7 @@ const agents = createAgents({
   fork, ui, root: agentsRoot(), userName, runner: fileURLToPath(new URL('./agentrun.mjs', import.meta.url)),
   safety: { checkRead, checkWrite: (p, h, o = {}) => checkWrite(p, h, { ...o, readOnly: rawDirs() }), checkOpen, checkLink }, log: (kind, data) => { logLine(kind, data); if (kind === 'agent_end') panel(); }, // a scheduled job's row shows how its run went
   config: {
-    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, readOnly: rawDirs, image: () => turnImage,
+    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), allowActions: () => !!config.allowActions, skipAllow: () => shouldSkipAllow({ remote: !!activeRemoteTask, allowActions: config.allowActions, skipAllow: config.skipAllow }), readOnly: rawDirs, image: () => turnImage,
     open: (p) => (process.platform === 'win32' ? winOpen(p) : new Promise((r) => execFile(MAC ? 'open' : 'xdg-open', [p], () => r()))),
     reveal: async (p) => reveal(p),
   },
@@ -1078,7 +1314,7 @@ tools.push(...agents.tools);
 const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
 tools.push(...createMcpTools({
   mcp, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openUrl(u),
-  allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
+  allowActions: () => !!config.allowActions, skipAllow: () => shouldSkipAllow({ remote: !!activeRemoteTask, allowActions: config.allowActions, skipAllow: config.skipAllow }),
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
 }));
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
@@ -1223,7 +1459,7 @@ const livePrompt = (context = '', { live = false } = {}) => {
   if (!live) lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
+${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${!activeRemoteTask && config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
 ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -1232,8 +1468,9 @@ ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${f
 };
 // Lite mode (#73, lite.mjs): a lighter agent for small and local models.
 const litePrompt = () => liteSystem({ name: lookName(), body: LOOK_BODY[config.look] ?? LOOK_BODY.jarvis, style: LOOK_STYLE[config.look], user: userName, version: VERSION, panel: PANEL, voice: VOICE_ON() });
-// The second brain's part (its path, how to use it, its AGENTS.md capped) goes last, so the rest stays the same.
-const system = () => (config.lite ? litePrompt() : stablePrompt()) + secondBrainBlock(brain());
+// The second brain's part (its path, how to use it, its AGENTS.md capped) and model-specific capability note follow the base prompt.
+const system = ({ imageTools = true } = {}) => (config.lite ? litePrompt() : stablePrompt()) + secondBrainBlock(brain())
+  + (config.lite || !imageTools ? '' : modelCapabilityNote({ provider: config.provider, model: getModel(config.model) }));
 const LIVE_OPEN = '<live-state>', LIVE_CLOSE = '</live-state>';
 const stripLive = (text) => (typeof text === 'string' && text.startsWith(LIVE_OPEN) ? text.slice(text.indexOf(LIVE_CLOSE) + LIVE_CLOSE.length).replace(/^\n+/, '') : text);
 // Each request's live block is made once and kept on that message from then on, so earlier messages
@@ -1368,6 +1605,7 @@ function thinkingFor(slot, provider, model) {
 }
 function makeAgent(cc) {
   const m = getModel(config.model);
+  const textOnlyLocal = config.provider === 'local' && m?.supportsImages !== true;
   controller = new AbortController();
   const prior = forProvider(session?.messages ?? [], session?.provider, config.provider);
   if (session) { session.provider = config.provider; session.model = config.model; }
@@ -1375,15 +1613,16 @@ function makeAgent(cc) {
   const common = {
     model: config.model,
     system: system(),
-    priorMessages: prior,
-    tools: config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : tools,
+    priorMessages: textOnlyLocal ? forTextOnlyModel(prior) : prior,
+    tools: toolsForModel(config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : tools, { provider: config.provider, model: m }),
     maxTurns: config.lite ? LITE_TURNS : 24,
     transformContext: (msgs, o) => {
       const fitted = fitContext(msgs, { budgetTokens: requestBudget(), force: o?.force });
       // Fresh live block every call, on the newest user message; older copies are dropped.
       const out = withLive(fitted);
       touchFacts(lastFactIds);
-      return out;
+      // Text-only local models must not receive image bytes from this turn or earlier history (including saved markers).
+      return textOnlyLocal ? forTextOnlyModel(out) : out;
     },
     thinking: thinkingFor(routed?.slot ?? 'default', config.provider, config.model),
     signal: controller.signal,
@@ -1416,10 +1655,33 @@ let credsBaseUrl;
 
 // One run at a time: a new request waits for (or interrupts) the current one. Folding waits until none is left.
 let queued = 0;
-function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null } = {}) {
+function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null, remoteTask = null } = {}) {
   if (interrupt && busy) interruptQuietly('new request');
   queued++;
-  running = running.then(() => prompt(text, image, note, byVoice, news, listenAfter)).catch((e) => console.error('prompt', e))
+  running = running.then(async () => {
+    try {
+      if (remoteTask && !canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) {
+        lastFailed = true;
+        lastReply = 'The desktop locked before this task started, so it was not run. Unlock Relay and queue it again when ready.';
+        relayLastMessage = 'A queued task was not started because the desktop session locked.';
+        return;
+      }
+      if (remoteTask) activeRemoteTask = remoteTask;
+      await prompt(text, image, note, byVoice, news, listenAfter);
+    }
+    catch (e) { console.error('prompt', e); if (remoteTask) { lastFailed = true; lastReply = 'The queued task did not finish. Check Jarvis on the desktop.'; } }
+    finally {
+      if (remoteTask) {
+        const receipt = { state: lastFailed ? 'failed' : 'completed', result: lastReply.slice(0, 6000), error: lastFailed ? (lastReply || 'The queued task did not finish.') : '' };
+        await relayJournal.finished(remoteTask.id, receipt).catch(() => {});
+        await acknowledgeRelayTask(remoteTask, receipt);
+        activeRemoteTask = null; relayCurrentTask = null; clearInterval(relayHeartbeatTimer); relayHeartbeatTimer = null;
+        if (!relayUnlocked) relayDevice = null;
+        relayLastMessage = receipt.state === 'completed' ? 'Queued task finished.' : 'Queued task needs attention.';
+        panel();
+      }
+    }
+  }).catch((e) => console.error('prompt', e))
     .finally(() => { if (--queued === 0) maybeCompact(); });
   return running;
 }
@@ -1785,7 +2047,7 @@ const stir = desk.stir;
 //   the mic opens by itself when she's finished. Any provider, any voice: no second key, no Live quota.
 // - 'gemini': a Gemini Live call (live.mjs): speech to speech over one socket, in one of Gemini's own voices, with the
 //   Gemini key (the voice's, or the one the Model page has).
-const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system()}\n\n${l.turn}\n${l.memory}`; };
+const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system({ imageTools: false })}\n\n${l.turn}\n${l.memory}`; };
 // The local call's events go to its livecall (below); set when that call opens its brain.
 let localEmit = () => {};
 // A reply typed out and said: the overlay says so (reply_said), which is what opens the local call's mic again.
@@ -1868,6 +2130,7 @@ async function localTake(words, area) {
 // news: the agent ids this system turn passes on.
 const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
 async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false) {
+  if (activeRemoteTask) { lastReply = ''; lastFailed = false; }
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
   turnWords = news || intro || String(text).startsWith('(') ? '' : String(text);
   nextMessageLearn(turnWords);
@@ -1880,7 +2143,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const notReady = await readyAgent();
   // Told once its turn starts, however it goes: the corner and the live state still have the result, so no retries.
   desk.started(news);
-  if (notReady) return say(notReady, 'concerned');
+  if (notReady) { if (activeRemoteTask) { lastReply = notReady; lastFailed = true; } return say(notReady, 'concerned'); }
   busy = true; quiet = false; autoTurn = null;
   // A local Live call's turn: this request's reply is its answer (answerLocal), said in the voice it opens. Only when
   // a call is open and this is the words it sent (not a Classic message that came in meanwhile).
@@ -2093,6 +2356,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   }
   if (retryNext) {
     const r = retryNext; retryNext = null; retryInfo = r.info;
+    if (activeRemoteTask) return prompt(r.text, r.image, r.note, r.byVoice, r.news, r.listenAfter);
     enqueue(r.text, { image: r.image, note: r.note, byVoice: r.byVoice, listenAfter: r.listenAfter, news: r.news });
   }
 }
@@ -2805,7 +3069,7 @@ function panelState() {
     localServers: servers().map((x) => {
       const on = storedKeys.has(`local:${x.id}`), r = local.status.get(x.id);
       return { id: x.id, label: x.label, custom: !!x.custom, baseUrl: x.custom ? x.baseUrl : null, images: !!x.supportsImages, on,
-        note: !on || !r ? '' : !r.ok ? downNote(x, r.reason) : r.models.length ? '' : noModelsNote(x, r.all, true) };
+        note: !on || !r ? '' : !r.ok ? downNote(x, r.reason) : r.models.length ? connectedNote(x, r) : noModelsNote(x, r.all, true) };
     }),
     // Services added with an API key (OpenAI-compatible: NVIDIA NIM, Groq, any server), and the Add form's list.
     gateways: gwRows(), gatewayPresets: gwPicker(),
@@ -2837,7 +3101,7 @@ function panelState() {
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
-    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, relay: relayPanelState(), secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
     intro: !!intro,
@@ -3206,6 +3470,7 @@ async function onMenu(id, via) {
   else if (id === 'secondbrainclear') { config.secondBrain = null; saveConfig(); agentStale = true; menu(); }
   else if (id === 'syncallow') { syncAllowOnce = true; await syncPass().catch(() => {}); }
   else if (id === 'syncstop') { config.syncDir = ''; syncKey = null; syncAllowOnce = false; if (config.syncKeySaved) { await secrets.delete(SYNC_KEY).catch(() => {}); config.syncKeySaved = false; } saveConfig(); syncInfo = { at: null, error: null }; menu(); say('Stopped syncing. Everything stays on this computer, and the folder copy is left as it was.', 'happy'); }
+  else if (id === 'relayunpair') await forgetRelayPairing().catch((e) => { relayError = String(e?.message ?? 'Could not unpair this desktop.'); panelNote(relayError, true); panel(); });
   else if (id === 'gamemode' && HANDS_OK) { config.gameSidebar = config.gameSidebar === false; saveConfig(); menu(); gameModeTick().catch(() => {}); }
   else if (id === 'sound') { config.sound = !config.sound; saveConfig(); ui({ kind: 'sound', on: config.sound }); voiceConfig(); menu(); }
   else if (id === 'lite') {
@@ -3562,6 +3827,14 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     removeGateway(m.id.slice(0, 24)).catch(() => panelNote('I couldn\'t remove it. Try again in a moment.', true));
   } else if (m.type === 'panel_machine_scan') {
     scanMachine('panel').catch(() => panelNote("I couldn't scan this computer. Try again in a moment.", true));
+  } else if (m.type === 'panel_relay_pair') {
+    startRelayPairing(String(m.url ?? '').slice(0, 500)).catch((e) => { relayError = String(e?.message ?? 'Could not start pairing.'); panelNote(relayError, true); panel(); });
+  } else if (m.type === 'panel_relay_unlock') {
+    setRelayUnlocked(m.on === true).catch((e) => { relayError = String(e?.message ?? 'Could not unlock Relay.'); panelNote(relayError, true); panel(); });
+  } else if (m.type === 'panel_relay_open') {
+    const url = relayPairing?.baseUrl || config.relayUrl; if (url) openUrl(url);
+  } else if (m.type === 'panel_relay_unpair') {
+    forgetRelayPairing().catch((e) => { relayError = String(e?.message ?? 'Could not unpair this desktop.'); panelNote(relayError, true); panel(); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
@@ -3591,7 +3864,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'live_look') { if (voiceModeOf(config) === 'live' && !inLocalCall()) lookAtArea(callKind(), m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => say(problem('screen', e).text, 'concerned')); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }
   else if (m.type === 'live_hangup') { if (!(localCall.hangUp(m.via === 'esc' ? 'esc' : 'tap') | geminiCall.hangUp(m.via === 'esc' ? 'esc' : 'tap'))) ui({ kind: 'live', state: 'closed' }); }
   else if (m.type === 'live_pcm' && typeof m.data === 'string') geminiCall.pcm(m.data); // only a Gemini call streams a mic
-  else if (m.type === 'system_sleep') { localCall.hangUp('sleep'); geminiCall.hangUp('sleep'); }
+  else if (m.type === 'system_session') { handleRelaySystemState(m).catch(() => {}); }
+  else if (m.type === 'system_sleep') { handleRelaySystemState({ locked: true, available: true, reason: 'sleep' }).catch(() => {}); localCall.hangUp('sleep'); geminiCall.hangUp('sleep'); }
   else if (m.type === 'write_tap') onWriteTap();
   else if (m.type === 'auto_listen') {
     // Still the latest reply, nothing running since, and still switched on: listen once, hands-free.

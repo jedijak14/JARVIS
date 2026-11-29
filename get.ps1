@@ -112,4 +112,3 @@ function global:Show-Source {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   }
 }
-

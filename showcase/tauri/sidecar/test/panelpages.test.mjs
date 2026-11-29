@@ -14,6 +14,11 @@ assert.deepEqual(navPages, panes, 'a pane per sidebar button, in order');
 assert.deepEqual(PANES, navPages, 'a render function per page, in order');
 assert.ok(navPages.includes('secondbrain') && /function secondBrainPage\(\)/.test(js), 'the Second brain page');
 assert.match(html, />Second brain</);
+assert.match(js, /NVIDIA NIM &amp; other services|NVIDIA NIM & other services/, 'NVIDIA is visible in the provider section');
+assert.match(js, /preset: 'nvidia'/, 'the provider form opens on NVIDIA NIM');
+assert.match(js, /function relayGroup\(\)/, 'Secure Jarvis Relay is configurable in General');
+assert.match(js, /panel_relay_pair/, 'the panel can start one-time desktop pairing');
+assert.match(js, /Unlock Relay/, 'the desktop requires an explicit unlock before polling tasks');
 
 // About: no button, pane, render code or link left.
 assert.ok(!navPages.includes('about') && !/nav-about|pane-about/.test(html));

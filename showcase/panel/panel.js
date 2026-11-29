@@ -16,7 +16,7 @@
   let state = null, tab = 'home', deferred = false;
   // What's open in the panel itself: a key field (provider id, 'fish' or 'gemini'), the row action waiting for its
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
-  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set() };
+  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', relayUrl: undefined, bindShown: new Set() };
   let armTimer = 0;
   const disarm = () => { clearTimeout(armTimer); if (ui.arm) { ui.arm = null; return true; } return false; };
 
@@ -124,9 +124,9 @@
   // The tab picked on a page: the one kept from before when it's still offered, else the first.
   const pageTab = (page, tabs, first = tabs[0][0]) => (tabs.some(([id]) => id === ui.tabs[page]) ? ui.tabs[page] : first);
   const tabPanel = (id, on, ...kids) => el('div', { className: 'tabpanel', role: 'tabpanel', id, 'aria-labelledby': `tab-${on}` }, ...kids);
-  const toggle = (label, hint, on, onflip, k) => el('div', { className: 'setting' },
+  const toggle = (label, hint, on, onflip, k, disabled = false) => el('div', { className: 'setting' },
     el('span', { id: `lbl-${k}` }, label, hint ? el('small', { textContent: hint, className: hint.length > 52 ? 'wrap' : '' }) : null), // a long hint wraps instead of running off the row
-    el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!on), 'aria-labelledby': `lbl-${k}`, 'data-k': k, on: { click: onflip } }));
+    el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!on), 'aria-labelledby': `lbl-${k}`, 'data-k': k, disabled, on: { click: onflip } }));
   // tips: { value: text } shown in a tooltip on hover or keyboard focus, and read out as the option's description.
   const picks = (label, list, value, pick, k, tips = null) => el('div', { className: 'picks', role: 'radiogroup', 'aria-label': label },
     list.map(([v, text]) => el('button', {
@@ -749,7 +749,7 @@
         c.value ? effortRow(`sub_${c.id}`, c.value) : null)) : null);
   }
   // A local server: connected (a lit dot) or not, its address if it was added, and why its models aren't in the
-  // Model menu (not running, or none can see images). Ollama and LM Studio disconnect; added ones are removed.
+  // Model menu (not running, or none can use tools). Images are optional; Ollama and LM Studio disconnect, added ones are removed.
   function serverRow(x) {
     const remove = armed(x.custom ? 'Remove' : 'Disconnect', 'Confirm', `local:remove:${x.id}`, `local:remove:${x.id}`, `${x.custom ? 'Remove' : 'Disconnect'} ${x.label}`);
     return el('li', { className: 'acct' },
@@ -761,7 +761,7 @@
       x.note ? el('p', { className: 'empty note', textContent: x.note }) : null);
   }
   // Any other OpenAI-compatible server (llama.cpp, vLLM, oMLX…): a name, its address, a key if it needs one, and
-  // whether its models can see images (most servers don't say). Saved once it answers; the sidecar says if it didn't.
+  // whether its models can see images (most servers don't say). Image support is optional for tool-capable models.
   const ADD = 'local-add';
   function addServerRow() {
     const a = ui.add, open = ui.key === ADD;
@@ -820,7 +820,7 @@
     };
     return el('li', { className: `acct${open ? ' open' : ''}` },
       el('div', { className: 'setting' },
-        el('span', { className: 'acct-label', 'data-tip': 'NVIDIA NIM, Groq, Mistral, Together, Cerebras, SiliconFlow, Ollama Cloud or any OpenAI-compatible server.' }, 'A service with a key'),
+        el('span', { className: 'acct-label', 'data-tip': 'NVIDIA NIM is selected by default; also supports Groq, Mistral, Together, Cerebras, SiliconFlow, Ollama Cloud and other OpenAI-compatible services.' }, 'NVIDIA NIM & other services'),
         el('span', { className: 'row-btns' }, link(open ? 'Cancel' : 'Add service', () => toggleKey(GW_ADD), { k: `addkey:${GW_ADD}`, aria: open ? 'Cancel adding a service' : 'Add a service with an API key' }))),
       open ? el('div', { className: 'addserver', 'data-anim': `key-${GW_ADD}` },
         el('p', { className: 'sub', textContent: 'Service' }),
@@ -1156,6 +1156,36 @@
       foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),
     };
   }
+  function relayGroup() {
+    const r = state.relay ?? { url: '', paired: false, unlocked: false, sessionStatus: 'unknown' };
+    const sessionStatus = r.sessionStatus ?? 'unknown';
+    const sessionNote = sessionStatus === 'unlocked' ? 'Desktop session verified unlocked.'
+      : sessionStatus === 'locked' ? 'Desktop session locked; Relay task delivery is paused.'
+        : 'Desktop session lock state unavailable; Relay stays locked.';
+    if (document.activeElement?.id !== 'relay-url') ui.relayUrl = r.url || '';
+    const url = el('input', { id: 'relay-url', className: 'relay-url', value: ui.relayUrl ?? r.url ?? '', type: 'url', placeholder: 'https://your-deployment.example', autocomplete: 'url', spellcheck: false, disabled: !!r.paired,
+      'aria-label': 'Jarvis Relay deployment URL', on: { input: (e) => { ui.relayUrl = e.target.value; } } });
+    const code = r.pairing ? el('div', { className: 'relay-code', 'aria-label': 'One-time pairing code' },
+      el('span', { className: 'mono', textContent: r.pairing.code }),
+      el('small', { textContent: `Expires ${new Date(r.pairing.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Enter this code on your Relay website.` }),
+      btn('Open Relay website', () => send({ type: 'panel_relay_open' }), { k: 'relay-open' })) : null;
+    const connected = r.paired ? el('div', { className: 'relay-state' },
+      el('span', { className: `led${r.unlocked ? ' on' : ''}`, 'aria-hidden': 'true' }),
+      el('span', {}, r.unlocked ? 'Unlocked · waiting for queued tasks' : 'Paired · locked to new tasks',
+        el('small', { className: 'wrap', textContent: `${sessionNote} ${r.working ? 'A queued task is running. Local confirmation prompts remain active.' : r.message || r.url}` }))) : null;
+    const controls = r.paired ? [
+      toggle(r.unlocked ? 'Lock Relay' : 'Unlock Relay', r.unlocked ? 'Stop accepting new remote tasks. A task already running will finish.' : 'Start checking the cloud queue. The desktop session must also be unlocked.', r.unlocked,
+        () => send({ type: 'panel_relay_unlock', on: !r.unlocked }), 'relay-unlock', !r.unlocked && sessionStatus !== 'unlocked'),
+      r.working ? el('p', { className: 'why wrap', textContent: 'Manually locking stops new tasks; the current task finishes. A computer lock or sleep stops the current remote task too.' }) : null,
+      armed('Forget desktop', 'Confirm', 'relay-unpair', 'relayunpair', 'Unpair this desktop and cancel its queued tasks'),
+    ] : [
+      el('div', { className: 'setting relay-url-row' }, el('span', {}, 'Deployment URL', el('small', { className: 'wrap', textContent: 'The URL of your Vercel Relay deployment.' })), el('span', { className: 'px field' }, url)),
+      r.pairing ? code : btn('Pair this computer', () => send({ type: 'panel_relay_pair', url: ui.relayUrl ?? r.url }), { kind: 'primary', k: 'relay-pair', disabled: !(ui.relayUrl ?? r.url)?.trim() }),
+    ];
+    return group('Secure Jarvis Relay', 'Pair once. The cloud requires a fresh desktop unlock attestation; OS lock or sleep pauses delivery until you unlock Relay again. Existing local permission and safety confirmations still apply.', null,
+      connected, ...controls,
+      r.error ? el('p', { className: 'setting small bad wrap', textContent: r.error, role: 'status' }) : null);
+  }
   // What I may do, and when I start.
   function generalPage() {
     return [
@@ -1173,6 +1203,7 @@
           el('span', {}, 'Sync memory', el('small', { title: state.sync.dir, textContent: !state.sync.dir ? 'Share reminders and memory with your other computer' : state.sync.error ? `Not syncing: ${state.sync.error}` : `Via ${state.sync.dir.split(/[\\/]/).filter(Boolean).pop()}${state.sync.at ? ` · ${new Date(state.sync.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}` })),
           state.sync.dir ? [state.sync.paused ? link('Sync anyway', () => act('syncallow'), { k: 'syncallow', danger: true, aria: 'Sync anyway, removing those items on every computer' }) : null,
             link('Stop', () => act('syncstop'), { k: 'syncstop', aria: 'Stop syncing memory' })] : link('Set up', () => act('syncsetup'), { k: 'syncsetup', aria: 'Set up memory sync' })) : null),
+      relayGroup(),
       // Help (it was on the About page): the setup guide, the logs and a diagnostics file to send.
       group('Help', null, null,
         el('div', { className: 'links' },
@@ -1530,11 +1561,11 @@
         { id: 'local', label: 'Local models', on: q.has('local'), method: 'local', models: q.has('local') ? [{ id: 'local/ollama/qwen3-vl:8b', name: 'qwen3-vl:8b (Ollama)', levels: [] }] : [] },
         ...['xAI', 'GLM (Z.ai)', 'MiniMax', 'Xiaomi', 'DeepSeek', 'Sakana', 'OpenRouter', 'Hugging Face'].map((label) => ({ id: label.toLowerCase().replace(/\W/g, ''), label, on: false, method: 'key', models: [] })),
       ],
-      // ?local: Ollama connected, LM Studio not running, and an added server whose models can't see images.
+      // ?local: Ollama connected, LM Studio not running, and an added server with no tool-capable models.
       localServers: [
         { id: 'ollama', label: 'Ollama', custom: false, baseUrl: null, on: q.has('local'), note: '' },
         { id: 'lmstudio', label: 'LM Studio', custom: false, baseUrl: null, on: q.has('local'), note: q.has('local') ? "LM Studio isn't running." : '' },
-        ...(q.has('local') ? [{ id: 'gpu-box', label: 'GPU box', custom: true, baseUrl: 'http://192.168.1.40:8000/v1', on: true, note: 'None marked as seeing images. Re-add to change.' }] : []),
+        ...(q.has('local') ? [{ id: 'gpu-box', label: 'GPU box', custom: true, baseUrl: 'http://192.168.1.40:8000/v1', on: true, note: 'No tool-capable models served.' }] : []),
       ],
       // Services added with an API key (the Add form picks one of gatewayPresets), what a scan of this computer found,
       // and the two local voices. Query: ?gw=once|fails, ?scan, ?kokoro=ready|off|busy|error, ?espeak.

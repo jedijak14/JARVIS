@@ -119,7 +119,8 @@ show       ⌃ + ⌥ + S    Ctrl + Shift + S
 ```
 
 - Free Gemini key: [AI Studio](https://aistudio.google.com/apikey)
-- Local models need vision, tool calls, **32k+ context**
+- Local models need tool calling and **32k+ context** for Jarvis's full toolset. Text-only models get the same
+  non-visual tools as cloud models; screenshots and photo analysis are available only to vision-capable models.
 - **NVIDIA NIM** is a provider of its own: pick it in the setup guide's key cards, paste a key from
   [build.nvidia.com](https://build.nvidia.com/) (free credits to start), and its models appear beside Claude's and
   Gemini's. One key covers Llama, Nemotron, DeepSeek, Qwen and the rest of its catalog.
@@ -182,7 +183,22 @@ Risky things start off. Defaults:
 }
 ```
 
-- Data goes only to the model you pick ([PRIVACY.md](PRIVACY.md))
+- Desktop data goes only to the services you choose; Relay adds optional Vercel/Upstash/NVIDIA cloud handling when you self-host it ([PRIVACY.md](PRIVACY.md))
+
+## Secure Jarvis Relay (self-hosted preview)
+
+[`cloud/`](cloud/README.md) contains an optional Vercel web app for cloud chat, diagram/HTML artifacts, and tasks
+queued for a paired desktop. A `jarvis-relay` Vercel project is linked to this repository with `cloud` as its root, and a PR preview is deployed.
+No production deployment or environment credentials are configured yet, so cloud chat and task APIs need the Upstash
+and NVIDIA NIM values that will be added later in Vercel Settings. The cloud model key is not stored in Jarvis or pasted into chat. The desktop's
+own provider keys stay in its local protected secret store.
+
+Pairing uses a one-time code and separate desktop task and lock-attestation credentials. A computer starts Relay locked,
+and remote tasks require both the in-app Relay switch to be unlocked and a native OS session check reporting unlocked
+and awake. The cloud requires a fresh short-lived unlock lease; locked, stale, or unknown session state fails closed.
+Prompts wait in the cloud queue while the computer is offline or locked. This app-reported signal is not hardware-backed
+and does not prove application integrity or resist a fully compromised desktop. Risky remote actions still go through
+the desktop's existing permissions and local confirmation/safety gates.
 
 ## Settings
 
@@ -190,14 +206,21 @@ Risky things start off. Defaults:
 
 ---
 
-## Credits
+## Credits and project lineage
+
+Jarvis is built on top of Ken Kai's [Roamies](https://github.com/KenKaiii/Roamies) and its
+[gg-framework](https://github.com/KenKaiii/gg-framework) agent framework. Roamies and gg-framework provide the
+upstream foundation; they are not Jarvis's original creation, and this repository is not a ground-up reimplementation.
+
+This project extends that foundation into the Jarvis desktop product: the Tauri application, cross-platform interface
+and helpers, setup flow, provider integrations (including Claude Code and NVIDIA NIM), local-model support, safe
+computer-action gates, specialist agents, scheduled jobs, skills, and connected-app integrations are developed here.
+The upstream projects and their authors remain credited. Jarvis is a derivative work under [AGPL-3.0](LICENSE); keep
+that license and the applicable upstream notices with redistributed copies.
 
 - Jarvis: [jedijak14/JARVIS](https://github.com/jedijak14/JARVIS), AGPL-3.0
-- Based on [Roamies](https://github.com/KenKaiii/Roamies) by Ken Kai (AGPL-3.0), with its agent framework
-  [gg-framework](https://github.com/KenKaiii/gg-framework)
-- License: [AGPL-3.0](LICENSE). Share source if you ship changes
+- Upstream foundation: Ken Kai's [Roamies](https://github.com/KenKaiii/Roamies) and
+  [gg-framework](https://github.com/KenKaiii/gg-framework), AGPL-3.0
 - Other licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 <sub>Art by Ken Kai. Not affiliated with Marvel, Disney or Valve. [Takedown request](https://github.com/jedijak14/JARVIS/issues)</sub>
-
-

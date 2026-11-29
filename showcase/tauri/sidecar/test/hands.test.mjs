@@ -377,4 +377,3 @@ console.log('hands tests: passed');
   assert.equal(frontLine(null), '');
   console.log('front line tests: passed');
 }
-
