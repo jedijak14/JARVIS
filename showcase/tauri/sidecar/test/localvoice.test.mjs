@@ -7,7 +7,8 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ESPEAK_INSTALL, espeak, hasEspeak, normalize, parseWav, pcmFromFloat, resample, toWav, trim } from '../audio.mjs';
-import { DEFAULT_VOICE, VOICES, cacheDir, install, modelCached, moduleInstalled, scan, sizeLabel, voiceList } from '../kokoro.mjs';
+import { DEFAULT_VOICE, VOICES, cacheDir, install, installWithRegistry, modelCached, moduleInstalled, satisfies, pickVersion, platformOk, resolvePackages, scan, sizeLabel, unpackInto, voiceList } from '../kokoro.mjs';
+import { gzipSync } from 'node:zlib';
 import { createKokoroEngine } from '../kokoro-engine.mjs';
 import { describe as describeScan, portOpen, scanComputer, gpuInfo } from '../setup.mjs';
 
@@ -117,9 +118,118 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(py.python.ok, true);
   assert.equal(py.engine, null, 'without its model files it still has nothing to say');
 
-  // Install without npm: the reason says which piece is missing, and nothing throws.
-  const bad = install({ dir: path.join(tmp, 'no-npm'), npm: path.join(tmp, 'definitely-not-npm'), timeout: 5000 });
-  assert.equal(bad.ok, false); assert.equal(bad.reason, 'npm');
+  // Install with no npm at all (what the app ships): it goes through the registry instead, and with the registry
+  // unreachable the reason is the network, not a missing npm — that was the bug this covers.
+  const bad = await install({ dir: path.join(tmp, 'no-npm'), npm: path.join(tmp, 'definitely-not-npm'), timeout: 5000, fetchImpl: async () => { throw new Error('no network here'); } });
+  assert.equal(bad.ok, false); assert.equal(bad.reason, 'network');
+  assert.match(bad.log, /no network here/);
+}
+
+// ---------- Kokoro: the install without npm (the registry way a packaged app takes) ----------
+{
+  // Version ranges, which is what decides whether a dependency's newest release is allowed: a caret on 0.x pins the
+  // minor (npm's rule), which is the difference between sharp 0.34 (what transformers asks for) and 0.35 next door.
+  const cases = [['0.34.5', '^0.34.1', true], ['0.35.6', '^0.34.1', false], ['3.8.1', '^3.5.1', true],
+    ['1.21.0', '1.21.0', true], ['2.0.0', '^1.2.1', false], ['1.2.3', '~1.2', true], ['1.3.0', '~1.2', false],
+    ['0.0.3', '^0.0.3', true], ['0.0.4', '^0.0.3', false], ['1.5.0', '>=1.0.0 <2.0.0', true], ['2.0.0', '>=1.0.0 <2.0.0', false],
+    ['1.0.0-beta.2', '^1.0.0', false], ['1.2.9', '*', true], ['1.4.0', '1.x', true], ['2.0.0', '1.x', false]];
+  for (const [v, r, want] of cases) assert.equal(satisfies(v, r), want, `${v} in ${r}`);
+  // If one ever stops passing on its own, the line says which: CI (Windows and macOS too) prints this in a failure.
+  console.log('semver cases:', cases.length);
+  assert.equal(pickVersion({ 'dist-tags': { latest: '0.35.6' }, versions: { '0.34.1': {}, '0.34.5': {}, '0.35.6': {} } }, '^0.34.1'), '0.34.5');
+  assert.equal(pickVersion({ 'dist-tags': { latest: '1.0.0', next: '2.0.0-rc.1' }, versions: { '1.0.0': {}, '2.0.0-rc.1': {} } }, 'next'), '2.0.0-rc.1');
+  assert.equal(pickVersion({ 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': {} } }, '^9.0.0'), null, 'nothing that fits says so, rather than guessing');
+
+  // Platform binaries: the one for this computer in, the other twenty out (npm does this by os/cpu; fetched by hand
+  // it has to be done here — that's what would otherwise put darwin-arm64 on a Windows machine).
+  const here = { platform: 'win32', arch: 'x64', libc: undefined };
+  assert.equal(platformOk({ os: ['win32'], cpu: ['x64'] }, here), true);
+  assert.equal(platformOk({ os: ['darwin'], cpu: ['arm64'] }, here), false);
+  assert.equal(platformOk({ os: ['linux'], cpu: ['x64'], libc: ['glibc'] }, { platform: 'linux', arch: 'x64', libc: 'musl' }), false);
+  assert.equal(platformOk({ os: ['linux'], cpu: ['x64'], libc: ['musl'] }, { platform: 'linux', arch: 'x64', libc: 'musl' }), true);
+  assert.equal(platformOk({}, here), true, 'a package with no platform says it runs anywhere');
+
+  // A fake registry: the same documents npmjs.org serves, and tarballs built here, so this runs offline.
+  const tarball = (files) => {
+    const blocks = files.map(([name, body]) => {
+      const b = Buffer.from(body);
+      const h = Buffer.alloc(512);
+      h.write(name, 0);
+      h.write('000644 \0', 100);
+      h.write(b.length.toString(8).padStart(11, '0') + ' ', 124);
+      h.write('0', 156);
+      h.write('ustar\0', 257);
+      const sum = [...h].reduce((a, x) => a + x, 0);
+      h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+      return Buffer.concat([h, b, Buffer.alloc((512 - (b.length % 512)) % 512)]);
+    });
+    return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+  };
+  const docs = {
+    'kokoro-js': { 'dist-tags': { latest: '1.2.1' }, versions: { '1.2.1': { dependencies: { '@huggingface/transformers': '^3.5.1' }, optionalDependencies: { 'not-for-us': '^1.0.0' }, dist: { tarball: 'https://reg/kokoro-js.tgz' } } } },
+    '@huggingface/transformers': { 'dist-tags': { latest: '3.5.2' }, versions: { '3.5.2': { dependencies: { sharp: '^0.34.1' }, dist: { tarball: 'https://reg/tf.tgz' } } } },
+    sharp: { 'dist-tags': { latest: '0.34.5' }, versions: { '0.34.5': { optionalDependencies: { '@img/sharp-win32-x64': '^0.34.5', '@img/sharp-darwin-arm64': '^0.34.5' }, dist: { tarball: 'https://reg/sharp.tgz' } } } },
+    'not-for-us': { 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': { os: ['aix'], dist: { tarball: 'https://reg/no.tgz' } } } },
+    '@img/sharp-win32-x64': { 'dist-tags': { latest: '0.34.5' }, versions: { '0.34.5': { os: ['win32'], cpu: ['x64'], dist: { tarball: 'https://reg/win.tgz' } } } },
+    '@img/sharp-darwin-arm64': { 'dist-tags': { latest: '0.34.5' }, versions: { '0.34.5': { os: ['darwin'], cpu: ['arm64'], dist: { tarball: 'https://reg/mac.tgz' } } } },
+  };
+  const asked = [];
+  const fetchImpl = async (url) => {
+    asked.push(url);
+    const name = decodeURIComponent(url.split('/').pop().replace(/\.tgz$/, ''));
+    if (url.endsWith('.tgz')) {
+      const files = name === 'kokoro-js'
+        ? [['package/package.json', JSON.stringify({ name, version: '1.2.1' })], ['package/dist/kokoro.js', 'export const x = 1;']]
+        : name === '@huggingface/transformers'
+          ? [['package/package.json', JSON.stringify({ name, version: '3.5.2' })]]
+          : [['package/package.json', JSON.stringify({ name, version: '0.34.5' })], ['package/../../../escape.txt', 'nope']];
+      return { ok: true, arrayBuffer: async () => tarball(files) };
+    }
+    const doc = docs[name];
+    return { ok: !!doc, status: doc ? 200 : 404, json: async () => doc };
+  };
+  const resolved = await resolvePackages({ registry: 'https://reg', fetchImpl });
+  const names = [...resolved.wanted.keys()].sort();
+  // Only the platform package for the computer running the test — the other one is dropped, not missed.
+  const thisPlatform = process.platform === 'win32' ? '@img/sharp-win32-x64' : process.platform === 'darwin' && process.arch === 'arm64' ? '@img/sharp-darwin-arm64' : null;
+  assert.deepEqual(names, ['@huggingface/transformers', 'kokoro-js', 'sharp', ...(thisPlatform ? [thisPlatform] : [])].sort(), 'platform ones narrow to this computer; a missing one is not an error');
+  assert.ok(!names.includes('not-for-us'), 'an optional package for another OS is dropped');
+
+  // Unpacking: files under package/ land in node_modules/<name>/, and a tarball can't write outside its folder.
+  const dir = path.join(tmp, 'registry-install');
+  console.log('resolved offline:', names.join(','));
+  unpackInto(dir, 'kokoro-js', tarball([['package/package.json', '{"name":"kokoro-js"}'], ['package/dist/kokoro.js', 'export const x = 1;']]));
+  assert.equal(fs.readFileSync(path.join(dir, 'node_modules', 'kokoro-js', 'dist', 'kokoro.js'), 'utf8'), 'export const x = 1;');
+  unpackInto(dir, 'kokoro-js', tarball([['package/../../escape.txt', 'nope']]));
+  assert.equal(fs.existsSync(path.join(tmp, 'escape.txt')), false, 'a ../ in a tarball writes nothing outside the package');
+
+  // The whole way: no npm (it isn't there), the registry answers, and it ends installed — the packaged app's path.
+  const tgzFor = {
+    'kokoro-js': [['package/package.json', '{"name":"kokoro-js","version":"1.2.1"}'], ['package/dist/kokoro.js', '']],
+    '@huggingface/transformers': [['package/package.json', '{"name":"@huggingface/transformers","version":"3.5.2"}']],
+    sharp: [['package/package.json', '{"name":"sharp","version":"0.34.5"}']],
+  };
+  const docFor = (name) => {
+    const v = name === 'kokoro-js' ? '1.2.1' : name === '@huggingface/transformers' ? '3.5.2' : '0.34.5';
+    const info = { dist: { tarball: `https://reg/${encodeURIComponent(name)}.tgz` } };
+    if (name === 'kokoro-js') info.dependencies = { '@huggingface/transformers': '^3.5.1' };
+    if (name === '@huggingface/transformers') info.dependencies = { sharp: '^0.34.1' };
+    return { 'dist-tags': { latest: v }, versions: { [v]: info } };
+  };
+  const fetchKokoro = async (url) => {
+    const last = decodeURIComponent(url.split('/').pop());
+    if (last.endsWith('.tgz')) {
+      const name = last.replace(/\.tgz$/, '');
+      assert.ok(tgzFor[name], `unexpected tarball ${name}`);
+      return { ok: true, arrayBuffer: async () => tarball(tgzFor[name]) };
+    }
+    return { ok: true, status: 200, json: async () => docFor(last) };
+  };
+  const inst = path.join(tmp, 'app-install');
+  const r = await install({ dir: inst, npm: path.join(tmp, 'definitely-not-npm'), registry: 'https://reg', fetchImpl: fetchKokoro, timeout: 5000 });
+  assert.equal(r.ok, true, r.log);
+  assert.equal(moduleInstalled(inst), true);
+  assert.match(r.log, /there is no npm here/, 'the log says the npm way was skipped, so a report explains itself');
 }
 
 // ---------- Kokoro: the engine, with the worker faked ----------
