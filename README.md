@@ -188,9 +188,9 @@ Risky things start off. Defaults:
 ## Secure Jarvis Relay (self-hosted preview)
 
 [`cloud/`](cloud/README.md) contains an optional Vercel web app for cloud chat, diagram/HTML artifacts, and tasks
-queued for a paired desktop. A `jarvis-relay` Vercel project is linked to this repository with `cloud` as its root, but
-it has no deployment or environment credentials yet, so there is no live Relay URL. Add Upstash and NVIDIA NIM values
-later in that project's Vercel settings; the cloud model key is not stored in Jarvis or pasted into chat. The desktop's
+queued for a paired desktop. A `jarvis-relay` Vercel project is linked to this repository with `cloud` as its root, and a PR preview is deployed.
+No production deployment or environment credentials are configured yet, so cloud chat and task APIs need the Upstash
+and NVIDIA NIM values that will be added later in Vercel Settings. The cloud model key is not stored in Jarvis or pasted into chat. The desktop's
 own provider keys stay in its local protected secret store.
 
 Pairing uses a one-time code and separate desktop task and lock-attestation credentials. A computer starts Relay locked,
