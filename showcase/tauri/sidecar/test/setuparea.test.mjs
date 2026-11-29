@@ -72,6 +72,7 @@ try {
     assert.equal(st.setup.done.model, false, 'nothing picked in this home yet');
     assert.equal(st.setup.unfinished, true, 'a brain and a voice are still missing');
 
+    console.log('setup state:', JSON.stringify({ onboarded: st.setup.onboarded, unfinished: st.setup.unfinished, dir: st.kokoro.dir }));
     // Kokoro's folder is the user's own data folder, never the app bundle (which is read-only in a packaged app).
     assert.match(st.kokoro.dir, /Jarvis[\\/]Data[\\/]kokoro$/, `the install goes in the data folder: ${st.kokoro.dir}`);
     assert.equal(st.kokoro.error, null);

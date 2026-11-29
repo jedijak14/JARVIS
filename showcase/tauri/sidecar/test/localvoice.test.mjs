@@ -134,6 +134,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ['0.0.3', '^0.0.3', true], ['0.0.4', '^0.0.3', false], ['1.5.0', '>=1.0.0 <2.0.0', true], ['2.0.0', '>=1.0.0 <2.0.0', false],
     ['1.0.0-beta.2', '^1.0.0', false], ['1.2.9', '*', true], ['1.4.0', '1.x', true], ['2.0.0', '1.x', false]];
   for (const [v, r, want] of cases) assert.equal(satisfies(v, r), want, `${v} in ${r}`);
+  // If one ever stops passing on its own, the line says which: CI (Windows and macOS too) prints this in a failure.
+  console.log('semver cases:', cases.length);
   assert.equal(pickVersion({ 'dist-tags': { latest: '0.35.6' }, versions: { '0.34.1': {}, '0.34.5': {}, '0.35.6': {} } }, '^0.34.1'), '0.34.5');
   assert.equal(pickVersion({ 'dist-tags': { latest: '1.0.0', next: '2.0.0-rc.1' }, versions: { '1.0.0': {}, '2.0.0-rc.1': {} } }, 'next'), '2.0.0-rc.1');
   assert.equal(pickVersion({ 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': {} } }, '^9.0.0'), null, 'nothing that fits says so, rather than guessing');
@@ -195,6 +197,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // Unpacking: files under package/ land in node_modules/<name>/, and a tarball can't write outside its folder.
   const dir = path.join(tmp, 'registry-install');
+  console.log('resolved offline:', names.join(','));
   unpackInto(dir, 'kokoro-js', tarball([['package/package.json', '{"name":"kokoro-js"}'], ['package/dist/kokoro.js', 'export const x = 1;']]));
   assert.equal(fs.readFileSync(path.join(dir, 'node_modules', 'kokoro-js', 'dist', 'kokoro.js'), 'utf8'), 'export const x = 1;');
   unpackInto(dir, 'kokoro-js', tarball([['package/../../escape.txt', 'nope']]));
