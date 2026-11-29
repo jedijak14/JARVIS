@@ -192,7 +192,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const names = [...resolved.wanted.keys()].sort();
   // Only the platform package for the computer running the test — the other one is dropped, not missed.
   const thisPlatform = process.platform === 'win32' ? '@img/sharp-win32-x64' : process.platform === 'darwin' && process.arch === 'arm64' ? '@img/sharp-darwin-arm64' : null;
-  assert.deepEqual(names, ['@huggingface/transformers', 'kokoro-js', 'sharp', ...(thisPlatform ? [thisPlatform] : [])], 'platform ones narrow to this computer; a missing one is not an error');
+  assert.deepEqual(names, ['@huggingface/transformers', 'kokoro-js', 'sharp', ...(thisPlatform ? [thisPlatform] : [])].sort(), 'platform ones narrow to this computer; a missing one is not an error');
   assert.ok(!names.includes('not-for-us'), 'an optional package for another OS is dropped');
 
   // Unpacking: files under package/ land in node_modules/<name>/, and a tarball can't write outside its folder.
