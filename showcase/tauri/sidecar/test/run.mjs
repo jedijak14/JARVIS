@@ -60,7 +60,20 @@ for (const f of order) {
   process.stdout.write(`\n▸ ${f}\n`);
   // Each file gets its own home folder, so no test ever reads or migrates the real ~/.gg or ~/Jarvis.
   const data = mkdtempSync(path.join(os.tmpdir(), 'jarvis-test-'));
-  const r = spawnSync(process.execPath, [path.join(dir, f)], { stdio: 'inherit', env: { ...process.env, HOME: data, USERPROFILE: data } });
+  const r = spawnSync(process.execPath, [path.join(dir, f)], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: data, USERPROFILE: data }, encoding: 'utf8' });
   rmSync(data, { recursive: true, force: true });
-  if (r.status !== 0) { console.error(`\n${f} failed`); process.exit(r.status ?? 1); }
+  process.stdout.write(r.stdout ?? '');
+  process.stderr.write(r.stderr ?? '');
+  if (r.status !== 0) {
+    console.error(`\n${f} failed`);
+    // On GitHub Actions the log is a zip behind the API; an annotation is the one thing readable from elsewhere.
+    // The failure's own last lines go in it, escaped so a newline or a % doesn't break it.
+    if (process.env.GITHUB_ACTIONS === 'true') {
+      process.stdout.write(r.stdout ?? '');
+      const tail = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.trim().split('\n').slice(-16).join('\n')
+        .replace(/%/g, '%25').replace(/\r/g, '').replace(/\n/g, '%0A');
+      console.error(`::error title=${f} failed::${tail.slice(0, 3000)}`);
+    }
+    process.exit(r.status ?? 1);
+  }
 }
