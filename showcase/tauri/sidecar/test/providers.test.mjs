@@ -1,7 +1,7 @@
 // What the setup guide offers to connect. Run: npm test
 import assert from 'node:assert/strict';
 import { AUTH_PROVIDERS, apiKeyStorageKeys, getAuthStorageKeys, getModelsForProvider, storageKeyProvider } from '@kenkaiiii/gg-core';
-import { KEY_LINKS, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from '../providers.mjs';
+import { KEY_LINKS, NVIDIA_PROVIDER, fallbackModel, isOwnProvider, keyCards, keyKinds, seesImages, signInCards } from '../providers.mjs';
 import { SAFE, checkLink } from '../safety.mjs';
 
 const cards = signInCards(['anthropic', 'openai'], (id) => id === 'openai');
@@ -10,8 +10,8 @@ assert.deepEqual(cards.filter((c) => c.connected).map((c) => c.id), ['openai']);
 
 // Regression: only the providers in a <select> were offered, and it showed one name until opened.
 const keys = keyCards(AUTH_PROVIDERS, (id) => id === 'deepseek');
-assert.deepEqual(keys.map((k) => k.id), ['anthropic', 'openai', 'gemini', 'xai', 'kimi-code', 'moonshot', 'glm', 'minimax', 'xiaomi', 'xiaomi-credits', 'deepseek', 'sakana', 'opencode-go', 'opencode', 'openrouter', 'huggingface'],
-  'every kind of API key, Anthropic and OpenAI included; Kimi and Xiaomi have a plan key and a pay-per-token key');
+assert.deepEqual(keys.map((k) => k.id), ['anthropic', 'openai', 'gemini', 'xai', 'kimi-code', 'moonshot', 'glm', 'minimax', 'xiaomi', 'xiaomi-credits', 'deepseek', 'sakana', 'opencode-go', 'opencode', 'openrouter', 'huggingface', 'nvidia'],
+  'every kind of API key, Anthropic and OpenAI included; Kimi and Xiaomi have a plan key and a pay-per-token key; NVIDIA NIM is ours');
 assert.equal(keys.find((k) => k.id === 'kimi-code').name, 'Kimi Code', 'short names, so each card is one line');
 assert.deepEqual(['opencode-go', 'opencode'].map((id) => keys.find((k) => k.id === id).name), ['OpenCode Go', 'OpenCode'], 'the two OpenCode keys have different names');
 assert.deepEqual(keys.filter((k) => k.connected).map((k) => k.id), ['deepseek']);
@@ -21,7 +21,27 @@ for (const k of keys) {
   assert.equal(checkLink(k.link).level, SAFE, `${k.id}'s link passes open_link`);
   assert.ok(k.name.length <= 13, `${k.id}'s name fits a one-line card`);
 }
-assert.deepEqual(Object.keys(KEY_LINKS).sort(), keys.map((k) => k.id).sort(), 'no links for providers that are gone');
+assert.deepEqual(Object.keys(KEY_LINKS).sort(), keys.filter((k) => !isOwnProvider(k.id)).map((k) => k.id).sort(),
+  'no links for providers that are gone (NVIDIA\'s is on its card, from CARD_EXTRAS)');
+
+// NVIDIA NIM is a provider in the guide, not just one of the Add-a-service presets: its own card, its own key page,
+// and a reason to pick it. Its key is saved under 'nvidia' — the preset's id in gateways.mjs — so saving it there
+// adds the service, whose models are then read from its catalog like any other service's.
+{
+  const nv = keys.find((k) => k.id === 'nvidia');
+  assert.equal(nv.name, 'NVIDIA NIM');
+  assert.equal(nv.link, 'https://build.nvidia.com/', 'a key is made on build.nvidia.com');
+  assert.match(nv.billing, /free credits/i, 'the card says why: free credits on build.nvidia.com');
+  assert.equal(isOwnProvider('nvidia'), true);
+  assert.equal(isOwnProvider('gemini'), false);
+  assert.equal(NVIDIA_PROVIDER.value, 'nvidia', 'keyKinds reads apiKeyLabel from value');
+  const { PRESET } = await import('../gateways.mjs');
+  assert.equal(PRESET('nvidia').baseUrl, NVIDIA_PROVIDER.apiKeyBaseUrl, 'one endpoint for both the card and the service');
+  assert.equal(PRESET('nvidia').link, nv.link, 'and one key page');
+  // A guide built from a gg-core that ever gains its own NVIDIA entry doesn't list it twice.
+  const twice = keyCards([...AUTH_PROVIDERS, { ...NVIDIA_PROVIDER, methods: ['apikey'] }], () => false);
+  assert.equal(twice.filter((k) => k.id === 'nvidia').length, 1);
+}
 
 // Regression: a Moonshot key was saved as a Kimi Code plan key (the first kind) and never worked.
 for (const p of AUTH_PROVIDERS.filter((x) => x.methods.includes('apikey'))) {

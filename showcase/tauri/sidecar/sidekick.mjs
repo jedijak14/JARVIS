@@ -34,8 +34,9 @@ import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
-import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { DEFAULT_LIVE_ENGINE, DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, LIVE_ENGINES, LIVE_ENGINE_WHY, liveEngineOf, liveVoiceOf, setLiveEngine, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
+import { createLocalLive } from './liveturn.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
 import { EMOTES, EchoFilter, ReplyStream, ThoughtFilter } from './reply.mjs';
@@ -66,7 +67,7 @@ import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
 import { canCircle, canSnap, cleanMics, highlightChord, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
-import { openAuth, accountKeys, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
+import { openAuth, accountKeys, fallbackModel, isOwnProvider, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
 import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
 import { detailsText, explain } from './errors.mjs';
@@ -104,7 +105,7 @@ const say = (text, mood) => (onboarding ? ob({ kind: 'say', text, mood }) : ui({
 const sayOut = say;
 
 const VERSION = process.env.JARVIS_VERSION || '0.0.0';
-const UPDATE_REPO = 'EricTechPro/jarvis';
+const UPDATE_REPO = 'jedijak14/JARVIS';
 const HOME = os.homedir();
 // The default second brain's folder name, "<First> OS" (EricTech OS on Eric's Mac), read once.
 const BRAIN_NAME = brainName(accountNames({ user: (() => { try { return os.userInfo().username; } catch { return ''; } })() }));
@@ -121,7 +122,7 @@ const OAUTH = {
   // The current sign-in's ID token skips OpenAI's account picker.
   openai: async (cb, signal) => { const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null); return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal }); },
 };
-const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models' };
+const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), nvidia: 'NVIDIA NIM', local: 'Local models' };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
 const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
@@ -147,8 +148,9 @@ const DEFAULTS = {
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
   notch: 'off', // where I appear: 'off' (beside the cursor, default), 'drop' (the capsule) or 'spread' (a Mac's notch; see notchMode)
   onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: DEFAULT_LOOK, introDone: false,
-  voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (speech to text, the brain, text to speech) or 'live' (a Gemini Live call)
+  voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (one request per thing said) or 'live' (a hands-free call: it keeps listening)
   liveVoice: null, // the Gemini Live voice (a prebuilt one); null follows the look's Gemini voice
+  liveEngine: DEFAULT_LIVE_ENGINE, // what a Live call runs on: 'local' (the brain and voice you already have) or 'gemini' (a Gemini Live call)
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
@@ -635,6 +637,12 @@ async function refreshAuthNow() {
   for (const k of servers().map((x) => `local:${x.id}`)) jobs.push(auth.hasCredentials(k).catch(() => false).then((ok) => { if (ok) storedKeys.add(k); else storedKeys.delete(k); }));
   await Promise.all(jobs);
 }
+// Whether a card of the guide is lit: gg-core's providers from keyOn, and NVIDIA from whether it's a service here.
+function ownKeyOn(id) {
+  if (!isOwnProvider(id)) return keyOn.get(id);
+  return gatewayList().some((g) => g.preset === id);
+}
+
 // The local servers: Ollama, LM Studio and the ones the user added. Their models are found when they're connected:
 // those that can see and use tools. local.windows: the context Ollama really serves each model with, measured once
 // it's loaded (until then gg-core may guess 4k). local.status: each connected server's last answer, by id.
@@ -1147,7 +1155,9 @@ let frontNow = ''; // set just before each request (whereNow)
 const crewLine = () => { const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate); return t ? `${t}\n` : ''; };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
 // Other apps in a call: one-shot actions stay here; a long task goes to an operator agent on Classic's model (agents.mjs).
-const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
+const LIVE_VOICE_LINE = () => (liveEngineOf(config) === 'local'
+  // The local call: the usual pipeline, hands-free. Its replies are read out, so they're written to be heard.
+  ? `- Voice: this is a hands-free call. ${userName} talks and nothing is held; your reply is read out loud in the voice they picked, then the mic opens for them again. Talk and write like on the phone: one to three short sentences, plain words, contractions, no markdown, lists, emoji, links, code, file paths or bracketed cues (they'd be read aloud)${HOTKEYS_OK ? `; a tap of ${talkWords()} talks at any time` : ''}. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking while it runs; when it answers, tell them briefly. If they cut in, what they say next is the new request.` : `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`);
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
@@ -1701,17 +1711,46 @@ const autoListenOn = () => VOICE_OK && !!config.voice && !!config.autoListen && 
 // typed out and said (reply_said, or 90 s), no field open, and none of that changing for 1.5 s.
 let voiceBusy = false, saidPending = false, saidCap = null;
 const desk = newsDesk({
-  gates: () => ({ busy, queued, barOpen: !!barAsk, voice: voiceBusy || liveCall.busy(), saidPending, autoListen: !!autoTurn, asking: pending.size > 0, onboarding, intro: !!intro, loggingIn: !!loggingIn }),
+  gates: () => ({ busy, queued, barOpen: !!barAsk, voice: voiceBusy || localCall.busy() || geminiCall.busy(), saidPending, autoListen: !!autoTurn, asking: pending.size > 0, onboarding, intro: !!intro, loggingIn: !!loggingIn }),
   news: () => agents.news(), markTold: (ids) => agents.markTold(ids), userName,
   // An open Live call takes the news itself (at its next quiet moment); otherwise it's a Classic system turn.
-  enqueue: (text, ids) => { if (liveCall.news(text)) desk.started(ids); else enqueue(text, { news: ids }); }, say: (text, mood) => say(text, mood),
+  enqueue: (text, ids) => { if (localCall.news(text) || geminiCall.news(text)) desk.started(ids); else enqueue(text, { news: ids }); }, say: (text, mood) => say(text, mood),
   signedIn: () => signedIn.size > 0 && [...signedIn.values()].some(Boolean),
 });
 const stir = desk.stir;
-// Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
-// tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
+// Live mode (livecall.mjs): with the voice mode set to Live, a take's words open a call and its replies are spoken
+// hands-free; Classic never makes one. Two kinds of call, picked on the Speaking page or in the guide (config.liveEngine):
+// - 'local' (the default): the pipeline they already have, hands-free (liveturn.mjs). What they say goes through the
+//   brain Classic uses, her reply is said in the voice they picked (Kokoro, Fish, Gemini, eSpeak NG, VoiceStudio), and
+//   the mic opens by itself when she's finished. Any provider, any voice: no second key, no Live quota.
+// - 'gemini': a Gemini Live call (live.mjs): speech to speech over one socket, in one of Gemini's own voices, with the
+//   Gemini key (the voice's, or the one the Model page has).
 const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system()}\n\n${l.turn}\n${l.memory}`; };
-const liveCall = createLiveCall({
+// The local call's events go to its livecall (below); set when that call opens its brain.
+let localEmit = () => {};
+// A reply typed out and said: the overlay says so (reply_said), which is what opens the local call's mic again.
+let saidWaiters = [];
+const saySaid = () => { for (const r of saidWaiters.splice(0)) r(); };
+const liveLocal = createLocalLive({
+  emit: (e) => localEmit(e),
+  ask: (text) => new Promise((resolve) => { localTurnDone = resolve; localTurnAskedFor = text; enqueue(text, { byVoice: true }); }),
+  said: () => (saidPending ? new Promise((r) => saidWaiters.push(r)) : Promise.resolve()),
+  listen: (on) => send(on ? { type: 'listen', wait: listenSecs() } : { type: 'listen_cancel' }),
+  stopVoice: () => { controller?.abort(); speech.stop(); },
+  log: logLine,
+});
+
+const localCall = createLiveCall({
+  makeBrain: async (emit) => { localEmit = emit; return liveLocal; },
+  ui, send, ask, anim: (name) => anim(name),
+  toClassic: () => switchVoiceMode('classic'),
+  hangUpHint: () => (HOTKEYS_OK ? `${talkWords()} to talk, Esc to hang up` : 'Esc to hang up'),
+  newTurn: startRequest,
+  log: logLine,
+  // A hung-up call gets the memory pass a Classic conversation gets when it ends (logged as memory, why live_<how>).
+  onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
+});
+const geminiCall = createLiveCall({
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
@@ -1722,9 +1761,50 @@ const liveCall = createLiveCall({
   newTurn: startRequest,
   log: logLine,
   inkStarted: (id, seg) => ink.started(id, seg),
-  // A hung-up call gets the memory pass a Classic conversation gets when it ends (logged as memory, why live_<how>).
   onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
 });
+// The call in use, read each time so a change of engine takes effect at the next tap. The plain name stays the local
+// call: that is what every existing reference means (they are all about a call's state, which both kinds report).
+const callKind = () => (liveEngineOf(config) === 'gemini' ? geminiCall : localCall);
+const liveCall = localCall;
+// Whether a take's words are a local call's turn (a local call is open).
+const inLocalCall = () => liveEngineOf(config) === 'local' && localCall.open;
+// The reply to a local call's turn: the call says it (the caption, the bubble) and the voice in prompt already speaks
+// it, in the voice they picked. Nothing said aloud is left to the call: it only waits for the voice to finish.
+function answerLocal(text) {
+  if (!localTurnDone) return;
+  const t = localTurnDone;
+  localTurnDone = null;
+  t(String(text ?? ''));
+}
+let localTurnDone = null; // the call's turn, waiting for this request's reply (answerLocal)
+let localTurnAskedFor = null; // the words the call sent for that turn: the request that carries them is its own
+const localTurnAsked = (text) => localTurnDone !== null && localTurnAskedFor === text;
+// Which engine a Live call runs on, switched from the Speaking page or the guide. A change hangs up the open call.
+function switchLiveEngine(engine) {
+  if (!setLiveEngine(config, engine)) return;
+  localCall.hangUp('switch'); geminiCall.hangUp('switch');
+  saveConfig(); voiceConfig(); menu(); panel();
+}
+// A take's words in Live mode on the local engine: the call's next turn, opening the call when none is open. A circled
+// area rides along with the words (the same snap a typed question takes).
+async function localTake(words, area) {
+  if (!liveReady()) return say(liveNotReady(), 'concerned');
+  if (area?.file) {
+    try { await fitImage(area.file); snap = { image: await imageBlock(area.file, 'image/png'), at: Date.now() }; }
+    catch (e) { console.error('live look', e); }
+    finally { fs.unlink(area.file).catch(() => {}); }
+  }
+  if (!localCall.open) {
+    interruptQuietly('live');
+    liveLocal.hold(); // these words are the call's first turn
+    await localCall.toggle();
+    if (!localCall.open) return; // it couldn't open (and said why)
+  } else {
+    for (const [id, resolve] of pending) { ui({ kind: 'cancel_ask', id }); resolve(null); pending.delete(id); }
+  }
+  liveLocal.heard(words).catch((e) => console.error('live turn', e));
+}
 // news: the agent ids this system turn passes on.
 const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
 async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false) {
@@ -1742,6 +1822,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   desk.started(news);
   if (notReady) return say(notReady, 'concerned');
   busy = true; quiet = false; autoTurn = null;
+  // A local Live call's turn: this request's reply is its answer (answerLocal), said in the voice it opens. Only when
+  // a call is open and this is the words it sent (not a Classic message that came in meanwhile).
+  const liveTurn = inLocalCall() && localTurnAsked(text);
+  if (liveTurn) localTurnAskedFor = null;
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
   if (!intro && !text.startsWith('(')) activity.asked(text);
@@ -1903,7 +1987,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // Asked by voice and answered with a question: the overlay opens the mic once the reply has been typed and said.
     // A reminder nudge, with "Listen after reminders" on: the same hands-free listen, for "snooze 10 minutes".
     const listen = !stalled && !controller.signal.aborted && ((byVoice && autoListenOn() && listensAfter(lastReply, config.listenEvery)) || (listenAfter && snoozeListenOn())) ? { turn, speech: voice?.id ?? null } : null;
-    autoTurn = listen ? turn : null;
+    autoTurn = liveTurn ? null : listen ? turn : null; // a call opens its own mic (liveturn.mjs)
+    if (liveTurn) answerLocal(stalled ? 'Sorry, I lost that one. Say it again?' : lastReply || (lastFailed ? "That didn't work. Say it again?" : ''));
     ui({ kind: 'agent', e: stalled ? { type: 'error', message: stallMessage(), speech: voice?.id ?? null } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
@@ -1928,6 +2013,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     else {
       const msg = stalled ? stallMessage() : controller.signal.aborted ? 'Okay, stopping.' : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }));
       console.error('prompt failed', err);
+      if (liveTurn) answerLocal(controller.signal.aborted || quiet ? '' : msg);
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: voice?.id ?? null } });
     }
   } finally {
@@ -2039,6 +2125,8 @@ async function oauthLogin(provider, id = `l${++loginSeq}`) {
 
 // `id`: a provider, or one kind of its key ('kimi-code' vs 'moonshot', as keyKinds lists them).
 async function apiKeyLogin(id, given) {
+  // NVIDIA: not a gg-core provider, so its key is the service's (gateways.mjs's nvidia preset), added like any other.
+  if (isOwnProvider(id)) return addOwnProvider(id, given);
   const provider = storageKeyProvider(id);
   const meta = AUTH_PROVIDERS.find((p) => p.value === provider);
   if (!meta?.methods?.includes('apikey')) return;
@@ -2055,6 +2143,22 @@ async function apiKeyLogin(id, given) {
   menu();
   if (onboarding) { ob({ kind: 'login', provider: id, phase: 'done' }); obState(); }
   else say(`Got it. ${PROVIDER_LABELS[provider]} is connected.`, 'happy');
+}
+
+// The card for one of ours (NVIDIA): its key is checked and its model list read by addGateway, under the name of its
+// preset, so it becomes a service like any other the user adds. A key that's already there is replaced. → whether it
+// is connected now (addGateway says why when it isn't).
+async function addOwnProvider(id, given) {
+  const preset = gwPreset(id) ?? GW_PRESETS[0];
+  const key = String(given ?? '').trim() || (await ask({ prompt: `Paste your ${preset.company} API key`, placeholder: 'API key', mask: true }));
+  if (!key) return false;
+  const had = gatewayList().find((g) => g.preset === preset.id && g.baseUrl === preset.baseUrl);
+  if (had) { await changeGatewayKey(had.id, key); return true; }
+  await addGateway({ preset: preset.id, key: key.slice(0, 4000) });
+  if (!gatewayList().some((g) => g.preset === preset.id)) return false; // it didn't go through; addGateway said why
+  if (onboarding) { ob({ kind: 'login', provider: id, phase: 'done' }); obState(); }
+  else say(`${preset.company} is connected. Pick one of its models on the Model page.`, 'happy');
+  return true;
 }
 
 // The services added with an API key: their models are registered before the Model menu is first built, so the
@@ -2523,7 +2627,7 @@ async function saveDiagnostics() {
     logLine('diagnostics', { bytes: (await fs.stat(file)).size });
     reveal(file);
     const where = path.basename(path.dirname(file)) || 'your home folder';
-    say(`Saved ${path.basename(file)} in ${where}. Attach it to an issue at github.com/EricTechPro/jarvis/issues, or send it to whoever is helping you.`, 'happy');
+    say(`Saved ${path.basename(file)} in ${where}. Attach it to an issue at github.com/jedijak14/JARVIS/issues, or send it to whoever is helping you.`, 'happy');
     panelNote(`Saved ${path.basename(file)} in ${where}.`);
   } catch (e) {
     console.error('diagnostics', e);
@@ -2660,7 +2764,7 @@ function panelState() {
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    voiceMode: voiceModeOf(config), liveEngine: liveEngineOf(config), liveEngines: LIVE_ENGINES.map((id) => [id, LIVE_ENGINE_WHY[id]]), geminiLiveKey: ttsKeys.gemini === 'shared' || hasVoiceKey('gemini'), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -2686,8 +2790,15 @@ const SPEECH_LANGS = ['auto', 'en-US', 'ar-SA', 'he-IL', 'es-ES', 'fr-FR', 'de-D
 const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
 // Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
-// speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
-const liveTalk = () => MAC && voiceModeOf(config) === 'live';
+// speech model (in a Gemini call the helper has no takes; its wake word opens a call, live_wake. A local call has
+// takes: their words are the turns, so the usual takes open its mic).
+const liveTalk = () => MAC && voiceModeOf(config) === 'live' && liveEngineOf(config) === 'gemini';
+// What a Live call needs to work: the mic, and a key or a downloaded model to hear with. The local call also needs a
+// voice to answer in (spoken replies), since its answers are said, not streamed.
+// A Live call needs no key and no quota on the local engine: the brain is whatever model is picked (a free key's, a
+// local one, or a paid one they already have) and the voice is the one set up here, so nothing is metered per call.
+const liveReady = () => VOICE_OK && voiceReady() && (liveEngineOf(config) === 'local' ? VOICE_ON() : true);
+const liveNotReady = () => (liveEngineOf(config) === 'local' && !VOICE_ON() ? 'A Live call answers out loud, so it needs spoken replies: turn on Voice and text on the Speaking page.' : voiceReady() ? 'I need a voice on this computer to hear you. Check the Listening page in Settings.' : 'My speech model isn\'t downloaded yet. Check the Listening page in Settings.');
 const voiceConfig = () => {
   send({ type: 'voice_config', enabled: VOICE_OK && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: voiceModeOf(config) === 'live', ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
@@ -2738,12 +2849,14 @@ function onVoice(m) {
   if (m.type === 'voice_state' && m.state === 'listening') { interruptQuietly('listening'); speech.stop(); warmUp(); if (VOICE_ON()) speech.prewarm(); } // talking over it stops it
   else if (m.type === 'voice_state' && m.state === 'processing') frontSoon = { at: Date.now(), p: whereNow() };
   else if (m.type === 'voice' && m.text?.trim()) {
+    // Live mode on the local engine: their words are the call's turn, and the first ones open the call (liveturn.mjs).
+    if (voiceModeOf(config) === 'live' && liveEngineOf(config) === 'local' && VOICE_ON()) { localTake(m.text.trim(), m.area); return; }
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
     onSpoken(m.text.trim(), m.area);
   }
   else if (m.type === 'voice_state' && m.state === 'idle' && snap?.waitingVoice) snap.waitingVoice = false;
-  else if (m.type === 'voice_ready') { micPick(); liveCall.hangUp('helper'); voiceConfig(); } // a restarted helper has no call mic and none of the settings (the live mode among them)
+  else if (m.type === 'voice_ready') { micPick(); localCall.hangUp('helper'); geminiCall.hangUp('helper'); voiceConfig(); } // a restarted helper has no call mic and none of the settings (the live mode among them)
   else if (m.type === 'voice_mics') { mics = cleanMics(m); panel(); }
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
   else if (m.type === 'voice_error') {
@@ -2828,7 +2941,7 @@ function onWriteTap() {
 function switchVoiceMode(mode) {
   const was = voiceModeOf(config);
   if (!setVoiceMode(config, mode)) return;
-  if (voiceModeOf(config) !== was) liveCall.hangUp('switch');
+  if (voiceModeOf(config) !== was) { localCall.hangUp('switch'); geminiCall.hangUp('switch'); }
   saveConfig(); voiceConfig(); menu();
 }
 
@@ -2922,6 +3035,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
+  else if (/^liveengine_(local|gemini)$/.test(id)) switchLiveEngine(id.slice(11)); // what a Live call runs on
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {
@@ -3086,12 +3200,16 @@ async function areaSnap() {
     const res = await hands('select', file);
     if (res.cancelled) return;
     await fitImage(file);
-    if (voiceModeOf(config) === 'live') { // into the open call, or opens one; she's already listening, so no Classic listen or ask
-      if (!liveCall.open) { interruptQuietly('live'); speech.stop(); }
-      await liveCall.look(await fs.readFile(file), 'image/png');
+    if (voiceModeOf(config) === 'live' && liveEngineOf(config) === 'gemini') { // into the open Gemini call, or opens one; she's already listening, so no Classic listen or ask
+      if (!geminiCall.open) { interruptQuietly('live'); speech.stop(); }
+      await geminiCall.look(await fs.readFile(file), 'image/png');
       return;
     }
     snap = { image: await imageBlock(file, 'image/png'), at: Date.now() };
+    if (inLocalCall()) { // a local call: the picture rides with their next words (the mic is already listening)
+      if (VOICE_OK && config.voice) send({ type: 'listen', wait: listenSecs() });
+      return;
+    }
     await askAboutSnap();
   } catch (e) {
     say(problem('screen', e).text, 'concerned');
@@ -3209,9 +3327,11 @@ function obState() {
     // global shortcuts (bind: the commands to bind in the desktop's settings instead) and no Cursor size.
     snap: SNAP_OK, circle: CIRCLE_OK, session: SESSION, bind: HOTKEYS_OK ? null : BIND, sizes: SIZES,
     step: config.onboardStep ?? 0,
-    voiceMode: voiceModeOf(config), // the step-2 pick: Classic (any brain) or Live (a Gemini Live call, needs a Gemini key)
+    voiceMode: voiceModeOf(config), // the step-2 pick: Classic (any brain) or Live (hands-free; Gemini Live when a Gemini key is there)
+    liveEngine: liveEngineOf(config), liveEngines: LIVE_ENGINES, geminiLiveKey: !!ttsKeys.gemini,
     oauth: signInCards(Object.keys(OAUTH), (id) => oauthOn.get(id), PROVIDER_LABELS),
-    apikey: keyCards(AUTH_PROVIDERS, (id) => keyOn.get(id)),
+    // NVIDIA's card lights when its key has been saved and it's added as a service (ownKeyOn), not from gg-core.
+    apikey: keyCards(AUTH_PROVIDERS, (id) => ownKeyOn(id)),
     connected: current && signedIn.get(config.provider) ? { provider: PROVIDER_LABELS[config.provider] ?? config.provider, model: current.name } : null,
     keys: keys(),
     actions: config.allowActions,
@@ -3290,6 +3410,7 @@ async function onGuide(m) {
   else if (m.type === 'chat_skip') { endIntro(); config.introDone = true; saveConfig(); menu(); }
   else if (m.type === 'chat_forget' && typeof m.id === 'string') { await forgetFact(m.id); ob({ kind: 'chat_facts', facts: introFacts() }); menu(); }
   else if (m.type === 'ob_voicemode') { switchVoiceMode(m.mode); obState(); } // Classic or Live, picked on step 2
+  else if (m.type === 'ob_liveengine') { switchLiveEngine(String(m.engine ?? '')); obState(); } // which Live call: this voice, or Gemini Live
   else if (m.type === 'ob_step') { config.onboardStep = Math.max(0, Math.min(9, m.step | 0)); saveConfig(); } // 0 to 9: the guide's ten steps
   // Voice needs a working key first: without one, the guide asks for it (ob_fishkey or ob_geminikey) instead.
   else if (m.type === 'ob_replies' && (m.mode === 'text' || (m.mode === 'voice' && speech.on))) { await voiceKeysLoaded; await setReplies(m.mode); }
@@ -3352,7 +3473,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const id = typeof m.kind === 'string' ? m.kind : m.provider;
     const label = PROVIDER_LABELS[m.provider] ?? m.provider;
     if (storageKeyProvider(id) !== m.provider) return;
-    apiKeyLogin(id, m.key.slice(0, 1000)).then(() => panelNote(signedIn.get(m.provider) ? `${label} is connected.` : `That ${label} key didn't work.`, !signedIn.get(m.provider)))
+    // NVIDIA's answer is addOwnProvider's own (addGateway has already said what was wrong); gg-core's from signedIn.
+    apiKeyLogin(id, m.key.slice(0, 1000)).then((ok) => {
+      const on = isOwnProvider(id) ? !!ok : signedIn.get(m.provider);
+      if (!isOwnProvider(id) || !ok) panelNote(on ? `${label} is connected.` : `That ${label} key didn't work.`, !on);
+    })
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'ob_scan') {
     scanMachine('guide').catch(() => {});
@@ -3387,18 +3512,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'highlight') { if (voiceModeOf(config) !== 'live') onHighlight(m.area); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }
   // Live mode: a tap of the talk chord opens or hangs up the call, the call's mic frames, and the Mac going to sleep.
   // "Hey Jarvis" in Live: opens a call like a tap when none is open; during one it's ignored (never a hang-up).
-  else if (m.type === 'live_wake') { if (voiceModeOf(config) === 'live' && liveCall.wakeOk()) { interruptQuietly('live'); speech.stop(); liveCall.toggle().catch((e) => console.error('live', e)); } }
-  else if (m.type === 'live_toggle') { if (voiceModeOf(config) === 'live') { if (!liveCall.open) { interruptQuietly('live'); speech.stop(); } liveCall.toggle().catch((e) => console.error('live', e)); } }
+  else if (m.type === 'live_wake') { const c = callKind(); if (voiceModeOf(config) === 'live' && c.wakeOk() && liveReady()) { interruptQuietly('live'); speech.stop(); c.toggle().catch((e) => console.error('live', e)); } }
+  else if (m.type === 'live_toggle') { const c = callKind(); if (voiceModeOf(config) === 'live') { if (!c.open) { if (!liveReady()) return; interruptQuietly('live'); speech.stop(); } c.toggle().catch((e) => console.error('live', e)); } }
   // The overlay's Esc in a call. No call to hang up (the sidecar respawned mid-call): still say closed, so Esc is let go.
   // Holding the highlight keys in Live: the call opens straight away, so she listens while the circle is drawn.
-  else if (m.type === 'live_open') { if (voiceModeOf(config) === 'live') openForHighlight(liveCall, { quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => console.error('live', e)); }
+  else if (m.type === 'live_open') { const c = callKind(); if (voiceModeOf(config) === 'live' && liveReady()) openForHighlight(c, { quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => console.error('live', e)); }
   // That hold was a shortcut after all (⌃⌘Q, a ⌃⌘-click): the call it opened is hung up.
-  else if (m.type === 'live_cancel') cancelHighlightOpen(liveCall);
+  else if (m.type === 'live_cancel') cancelHighlightOpen(callKind());
   // A circle drawn with the highlight keys in a call: the circled area goes in as a look (the call stays as it is, or opens).
-  else if (m.type === 'live_look') { if (voiceModeOf(config) === 'live') lookAtArea(liveCall, m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => say(problem('screen', e).text, 'concerned')); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }
-  else if (m.type === 'live_hangup') { if (!liveCall.hangUp(m.via === 'esc' ? 'esc' : 'tap')) ui({ kind: 'live', state: 'closed' }); }
-  else if (m.type === 'live_pcm' && typeof m.data === 'string') liveCall.pcm(m.data);
-  else if (m.type === 'system_sleep') liveCall.hangUp('sleep');
+  else if (m.type === 'live_look') { if (voiceModeOf(config) === 'live' && !inLocalCall()) lookAtArea(callKind(), m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => say(problem('screen', e).text, 'concerned')); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }
+  else if (m.type === 'live_hangup') { if (!(localCall.hangUp(m.via === 'esc' ? 'esc' : 'tap') | geminiCall.hangUp(m.via === 'esc' ? 'esc' : 'tap'))) ui({ kind: 'live', state: 'closed' }); }
+  else if (m.type === 'live_pcm' && typeof m.data === 'string') geminiCall.pcm(m.data); // only a Gemini call streams a mic
+  else if (m.type === 'system_sleep') { localCall.hangUp('sleep'); geminiCall.hangUp('sleep'); }
   else if (m.type === 'write_tap') onWriteTap();
   else if (m.type === 'auto_listen') {
     // Still the latest reply, nothing running since, and still switched on: listen once, hands-free.
@@ -3407,7 +3532,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     logLine('auto_listen', { turn: m.turn });
     send({ type: 'listen', wait: autoListenOn() ? listenSecs() : 8 });
   }
-  else if (m.type === 'reply_said') { if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
+  else if (m.type === 'reply_said') { if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); saySaid(); } }
   else if (m.type === 'listen_cancel') { autoTurn = null; send({ type: 'listen_cancel' }); } // Esc while the mic is on
   // A link clicked on the research card: web and mail links only.
   else if (m.type === 'open_link') { const v = checkLink(m.url); if (v.level === SAFE) openUrl(String(m.url)); else console.error('open_link blocked:', v.reason); }
@@ -3450,7 +3575,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 }).on('close', () => {
   // The app quit (or is restarting for an update): save a reply still running, let the last saves land, never hang.
   if (busy) syncSession();
-  liveCall.hangUp('quit');
+  localCall.hangUp('quit'); geminiCall.hangUp('quit');
   agents.stopAll();
   mcp.dispose();
   closeSpare();

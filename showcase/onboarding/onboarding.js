@@ -367,14 +367,19 @@
     busy: null, loginId: null, status: '', timer: null, mode: 'signin', key: null, keyBusy: null,
     version: null, // 'classic' | 'live' once picked here; until then the saved voice mode
     ver: () => ai.version ?? (state?.voiceMode === 'live' ? 'live' : 'classic'),
+    // What a Live call runs on: 'local' (the voice and model set up here) or 'gemini' (Gemini Live, needs its key).
+    enginePicked: null,
+    engine: () => ai.enginePicked ?? (state?.liveEngine === 'gemini' ? 'gemini' : 'local'),
     // Live speaks with the Gemini key: its own voice key or the AI's Gemini key, either counts.
     geminiOn: () => !!state?.geminiKey || !!(state?.apikey ?? []).find((p) => p.id === 'gemini')?.connected,
-    ready: () => (ai.ver() === 'live' ? ai.geminiOn() : !!state?.connected),
+    // Live on this voice needs no second key: it answers with whatever brain is connected. Only Gemini Live does.
+    ready: () => (ai.ver() !== 'live' ? !!state?.connected : ai.engine() === 'gemini' ? ai.geminiOn() : !!state?.connected),
     render() {
       const live = ai.ver() === 'live';
-      if (live) ai.key = 'gemini';
+      // Gemini Live is the only Live that needs a key of its own: this voice answers with the brain picked below.
+      if (live) ai.key = ai.engine() === 'gemini' ? 'gemini' : ai.key === 'gemini' ? null : ai.key;
       const kept = $('ai-version').contains(document.activeElement); // a re-render keeps keyboard focus on the pick
-      $('ai-version').replaceChildren(...[['classic', 'Classic', 'Type or talk, any AI you have'], ['live', 'Live', 'Talk out loud in real time, uses Gemini']].map(([id, name, sub]) => {
+      $('ai-version').replaceChildren(...[['classic', 'Classic', 'Type or talk, any AI you have'], ['live', 'Live', 'Talk out loud in real time']].map(([id, name, sub]) => {
         const checked = ai.ver() === id;
         const b = el('button', { className: 'px prov', type: 'button', role: 'radio', tabIndex: checked ? 0 : -1 },
           el('span', { textContent: name }), led(checked ? 'on' : ''), el('small', { textContent: sub }));
@@ -383,11 +388,32 @@
         return b;
       }));
       if (kept) $('ai-version').querySelector('[aria-checked="true"]')?.focus();
-      $('ai-lead').textContent = live ? (ai.geminiOn() ? "Live talks through Gemini. Your Gemini key is connected, you're set." : 'Live talks through Gemini. Paste a Gemini API key, it is free to get.')
+      // A Live call runs on this voice (the model and voice picked here, any provider, no extra key) or on Gemini Live
+      // (a Gemini key). Both are hands-free; the pick is saved as the Live engine (ob_liveengine).
+      const engine = ai.engine();
+      $('ai-live-engine').hidden = !live;
+      $('ai-engine-lead').hidden = !live;
+      if (live) {
+        $('ai-live-engine').replaceChildren(...[['local', 'This voice', 'Free and unlimited: any model, any voice, no extra key'], ['gemini', 'Gemini Live', 'Speech to speech, needs a Gemini key and its quota']].map(([id, name, sub]) => {
+          const checked = engine === id;
+          const b = el('button', { className: 'px prov', type: 'button', role: 'radio', tabIndex: checked ? 0 : -1 },
+            el('span', { textContent: name }), led(checked ? 'on' : ''), el('small', { textContent: sub }));
+          b.setAttribute('aria-checked', String(checked));
+          b.onclick = () => ai.pickEngine(id);
+          return b;
+        }));
+        $('ai-engine-lead').textContent = engine === 'gemini'
+          ? (ai.geminiOn() ? 'Gemini Live talks through Gemini. Your Gemini key is connected, you\'re set.' : 'Gemini Live talks through Gemini. Paste a Gemini API key, it is free to get.')
+          : 'A hands-free call on the voice you set up: I hear you, answer out loud, and the mic opens again by itself. Free and unlimited, on any model you connect here.';
+      }
+      $('ai-lead').textContent = live ? (engine === 'gemini' ? '' : 'Live is hands-free: talk and I answer out loud.')
         : ai.mode === 'key' ? 'Pick where your key is from, then paste it.' : "Sign in with an AI account you have. Using GG Coder? You're already in.";
-      $('providers').hidden = live || ai.mode !== 'signin';
-      $('key-providers').hidden = live || ai.mode !== 'key';
-      $('key-toggle').hidden = live;
+      // This voice answers with whatever brain is connected, so it goes on to the same cards Classic has. Only Gemini
+      // Live needs no brain here: its key field is the whole step.
+      const cards = !live || engine === 'local';
+      $('providers').hidden = !cards || ai.mode !== 'signin';
+      $('key-providers').hidden = !cards || ai.mode !== 'key';
+      $('key-toggle').hidden = !cards;
       $('key-toggle').textContent = ai.mode === 'key' ? 'Sign in instead' : 'Use an API key instead';
       const gem = (state?.apikey ?? []).find((p) => p.id === 'gemini');
       $('providers').replaceChildren(...(state?.oauth ?? []).map((p) => {
@@ -440,11 +466,25 @@
     },
     pickVersion(id) {
       if (ai.version === id) return;
-      ai.version = id; ai.mode = 'signin'; ai.key = id === 'live' ? 'gemini' : null;
+      ai.version = id; ai.mode = 'signin';
+      ai.key = id === 'live' && ai.engine() === 'gemini' ? 'gemini' : null;
       $('login-error').hidden = true;
       send({ type: 'ob_voicemode', mode: id });
       quip(id === 'live' ? 'Ooh, real-time talk!' : 'Classic it is', 2.4);
       ai.render();
+    },
+    pickEngine(id) {
+      if (ai.enginePicked === id) return;
+      ai.enginePicked = id;
+      // Gemini Live needs its key: that field opens with the pick. This voice needs none, so it goes on to the key
+      // cards instead (Classic's, to connect whatever brain this voice should answer with), not an empty field.
+      ai.key = id === 'gemini' ? 'gemini' : null;
+      ai.mode = 'key';
+      $('login-error').hidden = true;
+      send({ type: 'ob_liveengine', engine: id });
+      quip(id === 'gemini' ? 'Gemini Live it is!' : 'My own voice, hands-free!', 2.4);
+      ai.render();
+      if (id === 'gemini') $('key-input').focus();
     },
     // What the waiting card says: Claude's download progress, else how to get out of it.
     waitText() {
@@ -912,7 +952,7 @@
     },
   };
 
-  for (const id of ['chords', 'write-chords', 'looks', 'sizes', 'ai-version']) $(id).addEventListener('keydown', (e) => {
+  for (const id of ['chords', 'write-chords', 'looks', 'sizes', 'ai-version', 'ai-live-engine']) $(id).addEventListener('keydown', (e) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault();
     const btns = [...$(id).children], i = btns.findIndex((b) => b.getAttribute('aria-checked') === 'true');
@@ -1516,8 +1556,9 @@
       voiceModel: win ? { status: q.get('model') || 'missing', done: q.get('model') === 'downloading' ? 281601575 : 0, total: 670479942, error: q.get('model') === 'error' ? 'Download failed. Check your internet.' : null, size: '670 MB' } : null,
       oauth: [['anthropic', 'Claude', 'Anthropic'], ['openai', 'ChatGPT', 'OpenAI']].map(([id, name, company]) => ({ id, name, company, connected: false })),
       apikey: [['anthropic', 'Anthropic'], ['openai', 'OpenAI'], ['gemini', 'Gemini'], ['xai', 'xAI'], ['kimi-code', 'Kimi Code'], ['moonshot', 'Moonshot'], ['glm', 'Z.AI'], ['minimax', 'MiniMax'],
-        ['xiaomi', 'MiMo Plan'], ['xiaomi-credits', 'MiMo Credits'], ['deepseek', 'DeepSeek'], ['sakana', 'Sakana'], ['openrouter', 'OpenRouter'], ['huggingface', 'Hugging Face']]
-        .map(([id, name]) => ({ id, name, connected: id === 'openrouter' && q.get('keys') === '1', link: id === 'xiaomi' ? null : id === 'gemini' ? 'https://aistudio.google.com/apikey' : `https://example.com/${id}` })),
+        ['xiaomi', 'MiMo Plan'], ['xiaomi-credits', 'MiMo Credits'], ['deepseek', 'DeepSeek'], ['sakana', 'Sakana'], ['openrouter', 'OpenRouter'], ['huggingface', 'Hugging Face'],
+        ['nvidia', 'NVIDIA NIM']]
+        .map(([id, name]) => ({ id, name, connected: id === 'openrouter' && q.get('keys') === '1', link: id === 'xiaomi' ? null : id === 'gemini' ? 'https://aistudio.google.com/apikey' : id === 'nvidia' ? 'https://build.nvidia.com/' : `https://example.com/${id}` })),
     };
     let filesAsked = st.filesAsked;
     const logins = new Map(); // sign-in id → its timers, so Cancel stops the simulated one
@@ -1558,6 +1599,8 @@
           if (m.key === 'bad') return window.__onboard?.({ kind: 'login', provider: m.provider, phase: 'error', error: 'That key was refused.' });
           st.apikey.find((p) => p.id === m.provider).connected = true; st.connected = { provider: m.provider, model: 'A model' };
           if (m.provider === 'gemini') st.geminiKey = true; // the Gemini voice and Live share the AI's Gemini key
+          // NVIDIA's key adds it as a service (a gateway), which is where its models come from.
+          if (m.provider === 'nvidia' && !(st.gateways ??= []).some((g) => g.preset === 'nvidia')) st.gateways.push({ id: 'nvidia', name: 'NVIDIA NIM', preset: 'nvidia', on: true });
           window.__onboard?.({ kind: 'login', provider: m.provider, phase: 'done' }); window.__onboard?.({ ...st });
         }, 900);
       } else if (m.type === 'ob_voicemode') { st.voiceMode = m.mode === 'live' ? 'live' : 'classic'; reply({ ...st }); }

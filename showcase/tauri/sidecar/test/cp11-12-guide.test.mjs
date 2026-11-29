@@ -104,12 +104,19 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
   const pick = (name) => [...g.$('ai-version').querySelectorAll('button')].find((b) => b.textContent.startsWith(name));
   pick('Live').onclick();
   assert.deepEqual(g.sent.at(-1), { type: 'ob_voicemode', mode: 'live' }, 'CP-11: the Live pick is saved');
-  g.reply(state({ step: 3, voiceMode: 'live' }));
+  g.reply(state({ step: 3, voiceMode: 'live', liveEngine: 'gemini', connected: { provider: 'Gemini', model: 'Gemini 3.8 Flash' } }));
   await tick();
   assert.equal(g.$('key-form').hidden, false, 'CP-11: Live shows the key box');
   assert.match(g.$('key-label').textContent, /Gemini/, 'CP-11: for a Gemini key');
   assert.ok(g.$('providers').hidden && g.$('key-providers').hidden && g.$('key-toggle').hidden, 'CP-11: and nothing else');
   assert.equal(g.$('next').disabled, true, 'CP-11: Live is not ready without a Gemini key');
+  // This voice is the other Live engine: it answers with a brain connected here, so the same cards show, and it needs
+  // no Gemini key to go on.
+  g.reply(state({ step: 3, voiceMode: 'live', liveEngine: 'local', connected: { provider: 'Anthropic', model: 'Claude Haiku 5.5' } }));
+  await tick();
+  assert.equal(g.$('key-form').hidden, true, 'CP-11: this voice opens no key field of its own');
+  assert.equal(g.$('providers').hidden, false, 'CP-11: it shows the sign-in cards, as Classic does');
+  assert.equal(g.$('next').disabled, false, 'CP-11: a brain already connected carries Live on this voice');
   pick('Classic').onclick();
   assert.deepEqual(g.sent.at(-1), { type: 'ob_voicemode', mode: 'classic' });
   assert.equal(g.$('providers').hidden, false, 'CP-11: back to the sign-in cards');
@@ -123,12 +130,13 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
   assert.deepEqual(h.visible(), ['step-find'], 'CP-11: an out-of-range saved step is clamped');
 }
 
-// CP-12 happy path: Live's Gemini key box sends the pasted key (trimmed) as ob_apikey, the field is cleared,
-// the sidecar's done reply turns it connected and unlocks Continue; the key is never logged by the guide.
+// CP-12 happy path: Live's Gemini key box (Gemini Live is the engine picked here; this voice needs no second key)
+// sends the pasted key (trimmed) as ob_apikey, the field is cleared, the sidecar's done reply turns it connected and
+// unlocks Continue; the key is never logged by the guide.
 {
   const g = openGuide();
   await tick();
-  g.reply(state({ step: 3, voiceMode: 'live' }));
+  g.reply(state({ step: 3, voiceMode: 'live', liveEngine: 'gemini', connected: { provider: 'Gemini', model: 'Gemini 3.8 Flash' } }));
   await tick();
   g.$('key-input').value = `  ${FAKE_KEY}  `;
   g.submit('key-form');
@@ -136,7 +144,7 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
   assert.equal(g.$('key-input').value, '', 'CP-12: and is cleared from the field');
   assert.equal(g.$('key-save').disabled, true, 'CP-12: Save waits while the key is checked');
   g.reply({ kind: 'login', provider: 'gemini', phase: 'done' });
-  g.reply(state({ step: 3, voiceMode: 'live', geminiKey: true, apikey: state().apikey.map((p) => ({ ...p, connected: p.id === 'gemini' })) }));
+  g.reply(state({ step: 3, voiceMode: 'live', liveEngine: 'gemini', geminiKey: true, connected: { provider: 'Gemini', model: 'Gemini 3.8 Flash' }, apikey: state().apikey.map((p) => ({ ...p, connected: p.id === 'gemini' })) }));
   await tick();
   assert.equal(g.$('login-error').hidden, true, 'CP-12: no error');
   assert.match(g.$('key-label').textContent, /Gemini is connected/, 'CP-12: shows as connected');
@@ -166,7 +174,7 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
 {
   const g = openGuide();
   await tick();
-  g.reply(state({ step: 3, voiceMode: 'live' }));
+  g.reply(state({ step: 3, voiceMode: 'live', liveEngine: 'gemini', connected: { provider: 'Gemini', model: 'Gemini 3.8 Flash' } }));
   await tick();
   const before = g.sent.length;
   g.$('key-input').value = '   ';
@@ -254,3 +262,23 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
   assert.equal(h.$('next').disabled, false);
 }
 console.log('cp11-12-guide: CP-11 onboarding flow and CP-12 pasted keys ok');
+
+// NVIDIA NIM is a card in the key list, like the rest: picking it opens the field, and saving sends its key as
+// ob_apikey with provider 'nvidia' (the sidecar adds it as a service, which is where its models come from).
+{
+  const n = openGuide();
+  await tick();
+  n.reply(state({ step: 2, apikey: [...state().apikey, { id: 'nvidia', name: 'NVIDIA NIM', connected: false, link: 'https://build.nvidia.com/' }] }));
+  await tick();
+  n.click('key-toggle');
+  await tick();
+  const card = [...n.$('key-providers').querySelectorAll('button')].find((b) => b.textContent.startsWith('NVIDIA'));
+  assert.ok(card, 'CP-12: NVIDIA is in the guide\'s key cards');
+  card.onclick();
+  await tick();
+  assert.equal(n.$('key-link').hidden, false, 'CP-12: NVIDIA has a Get a key link');
+  assert.equal(n.$('key-link').textContent, 'Get a key');
+  n.$('key-input').value = ` ${FAKE_KEY} `;
+  n.submit('key-form');
+  assert.deepEqual(n.sent.at(-1), { type: 'ob_apikey', provider: 'nvidia', key: FAKE_KEY }, 'CP-12: NVIDIA sends its own provider id, trimmed');
+}

@@ -10,21 +10,24 @@ assert.match(mac, /lives in the menu bar at the top of the screen/);
 assert.match(mac, /Show JARVIS, Ask JARVIS…, Ask About an Area…, Stop, Quit Jarvis/);
 assert.match(mac, /Look: JARVIS, GlayOS or Sarah/);
 assert.match(mac, /Wake word \(say "Hey Jarvis"/);
-assert.match(mac, /Voice Provider: Fish Audio, Gemini or VoiceStudio/);
+assert.match(mac, /Voice Provider: Fish Audio, Gemini, Kokoro, eSpeak NG or VoiceStudio/);
+assert.match(mac, /Voice mode: Classic, or Live, a hands-free call/, 'the Speaking page offers Live');
+assert.match(mac, /Live voice: This voice, the one set up here on any model, or Gemini Live/, 'and both kinds of call');
+assert.doesNotMatch(mac, /updates are installed by hand in this build and a sidebar/, 'the header sentence still closes');
 assert.match(win, /bottom right of the taskbar/);
 assert.ok(!/Ask About an Area|Wake word|Voice Control|Cursor, a little arrow/.test(win), 'features this copy lacks are left out');
 assert.match(linux, /AppIndicator extension/);
 assert.match(linux, /In-app updates are off in this build/);
 assert.match(linux, /Wake word \(say "Hey Jarvis"/, 'the wake word on Windows and Linux too (#97)');
 // The settings pages as the panel names them (Speaking, Listening, Shortcuts, General since the split; Routines is an Abilities tab).
-assert.match(mac, /Speaking \(Replies:.*Listening \(Voice Control.*Shortcuts \(.*General \(Sound Effects/);
+assert.match(mac, /Speaking \(Voice mode: Classic, or Live.*Replies:.*Listening \(Voice Control.*Shortcuts \(.*General \(Sound Effects/);
 assert.match(linux, /Shortcuts \(the commands to bind/, 'no global keys there: the commands to bind');
 for (const t of [mac, win, linux]) assert.ok(!/Behavior \(|, Voice \(/.test(t), 'no old page names');
 // The Model page's local servers (#63, #66): Ollama, LM Studio and any other server, as the panel names them.
 assert.match(win, /Model \(.*Ollama and LM Studio, each with Connect or Disconnect.*Another server with Add server.*Its models can see images/);
 for (const t of [mac, win, linux]) {
   assert.match(t, /Save Diagnostics/);
-  assert.match(t, /github\.com\/EricTechPro\/jarvis/);
+  assert.match(t, /github\.com\/jedijak14\/JARVIS/);
   assert.ok(!/\$\{|undefined/.test(t), 'every part is filled in');
 }
 console.log('about tests: passed');

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Jarvis one-line installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.sh | bash
 #
 # macOS: downloads the latest release's DMG for this Mac's chip, puts Jarvis.app in /Applications (or
 # ~/Applications when /Applications isn't writable) and opens it. Files curl downloads carry no Gatekeeper
@@ -15,7 +15,7 @@
 #
 # Environment:
 #   JARVIS_VERSION    same as --version
-#   JARVIS_REPO       GitHub owner/repo to download from (default EricTechPro/jarvis)
+#   JARVIS_REPO       GitHub owner/repo to download from (default jedijak14/JARVIS)
 #   JARVIS_URL        exact file URL to install instead (file:// works; used for testing)
 #   JARVIS_APP_DIR    folder to install into (default /Applications on macOS, ~/Applications on Linux)
 #
@@ -119,7 +119,7 @@ EOF
 
 main() {
   local version="${JARVIS_VERSION:-}" open=1
-  local repo="${JARVIS_REPO:-EricTechPro/jarvis}"
+  local repo="${JARVIS_REPO:-jedijak14/JARVIS}"
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -161,8 +161,20 @@ main() {
 
   say "Jarvis installer"
   say "-> downloading $url"
-  curl -fL --progress-bar "$url" -o "$tmp/$name" \
-    || die "download failed: $url. Check your internet connection, or that the release exists." 1
+  # -w writes curl's own HTTP status after the body, so a repo with no release yet (404) is answered with the source
+  # steps rather than a bare "download failed".
+  code="$(curl -fL --progress-bar "$url" -o "$tmp/$name" -w '%{http_code}' 2>/dev/null)" || true
+  if [ "${code:-000}" = 404 ]; then
+    say ""
+    say "No published Jarvis release in $repo yet, so there is nothing to download. Build it from source instead:"
+    say ""
+    say "  git clone https://github.com/$repo.git && cd JARVIS/showcase/tauri"
+    say "  (cd sidecar && npm ci) && ./build.sh"
+    say ""
+    say "Rust, Node.js 22+ and the Tauri prerequisites are needed once: https://v2.tauri.app/start/prerequisites/"
+    exit 0
+  fi
+  [ -s "$tmp/$name" ] || die "download failed: $url. Check your internet connection, or that the release exists." 1
 
   if [ "$os" = Darwin ]; then install_macos "$tmp/$name" "$tmp" "$open"
   else install_linux "$tmp/$name" "$open"
