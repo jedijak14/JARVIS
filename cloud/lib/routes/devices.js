@@ -1,6 +1,6 @@
-import { fail, json, method, readBody, requireSession, setupError } from '../lib/http.js';
-import { getJson, key, redis } from '../lib/redis.js';
-import { revokeDevice } from '../lib/tasks.js';
+import { fail, json, method, readBody, requireSession, setupError } from '../http.js';
+import { getJson, key, redis } from '../redis.js';
+import { revokeDevice } from '../tasks.js';
 
 export default async function handler(req, res) {
   if (!method(req, res, ['GET', 'POST'])) return;

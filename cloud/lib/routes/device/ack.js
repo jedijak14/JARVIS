@@ -1,6 +1,6 @@
-import { fail, json, method, readBody, requireDevice, setupError } from '../../lib/http.js';
-import { finishTask, taskForDevice } from '../../lib/tasks.js';
-import { rateLimit } from '../../lib/redis.js';
+import { fail, json, method, readBody, requireDevice, setupError } from '../../http.js';
+import { finishTask, taskForDevice } from '../../tasks.js';
+import { rateLimit } from '../../redis.js';
 
 export default async function handler(req, res) {
   if (!method(req, res, ['POST'])) return;

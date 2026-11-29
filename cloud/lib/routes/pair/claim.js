@@ -1,7 +1,7 @@
-import { createOrReuseSession, fail, json, method, originGuard, readBody, setupError } from '../../lib/http.js';
-import { claimPair } from '../../lib/pairing.js';
-import { rateLimit } from '../../lib/redis.js';
-import { normalizePairCode } from '../../lib/updaters.js';
+import { createOrReuseSession, fail, json, method, originGuard, readBody, setupError } from '../../http.js';
+import { claimPair } from '../../pairing.js';
+import { rateLimit } from '../../redis.js';
+import { normalizePairCode } from '../../updaters.js';
 
 const ip = (req) => String(req.headers['x-forwarded-for'] ?? 'unknown').split(',')[0].trim().slice(0, 80);
 export default async function handler(req, res) {

@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
-import pairStart from '../api/pair/start.js';
-import pairClaim from '../api/pair/claim.js';
-import pairStatus from '../api/pair/status.js';
-import auth from '../api/auth.js';
-import tasks from '../api/tasks.js';
-import chat from '../api/chat.js';
-import artifact from '../api/artifact.js';
-import devicePoll from '../api/device/poll.js';
-import devicePresence from '../api/device/presence.js';
-import deviceHeartbeat from '../api/device/heartbeat.js';
-import deviceAck from '../api/device/ack.js';
-import deviceUnpair from '../api/device/unpair.js';
+import relayApi from '../api/[...route].js';
+
+const endpoint = (path) => (req, res) => relayApi({ ...req, query: { ...req.query, route: path.split('/') } }, res);
+const pairStart = endpoint('pair/start');
+const pairClaim = endpoint('pair/claim');
+const pairStatus = endpoint('pair/status');
+const auth = endpoint('auth');
+const tasks = endpoint('tasks');
+const chat = endpoint('chat');
+const artifact = endpoint('artifact');
+const devicePoll = endpoint('device/poll');
+const devicePresence = endpoint('device/presence');
+const deviceHeartbeat = endpoint('device/heartbeat');
+const deviceAck = endpoint('device/ack');
+const deviceUnpair = endpoint('device/unpair');
 
 function memoryRedis() {
   const values = new Map(), lists = new Map(), sets = new Map(), zsets = new Map(), counts = new Map();

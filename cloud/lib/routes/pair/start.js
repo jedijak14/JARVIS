@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { fail, json, method, readBody, setupError } from '../../lib/http.js';
-import { startPairing } from '../../lib/pairing.js';
-import { rateLimit } from '../../lib/redis.js';
-import { validDeviceId, validDeviceToken } from '../../lib/updaters.js';
+import { fail, json, method, readBody, setupError } from '../../http.js';
+import { startPairing } from '../../pairing.js';
+import { rateLimit } from '../../redis.js';
+import { validDeviceId, validDeviceToken } from '../../updaters.js';
 
 const ip = (req) => String(req.headers['x-forwarded-for'] ?? 'unknown').split(',')[0].trim().slice(0, 80);
 const code = () => {

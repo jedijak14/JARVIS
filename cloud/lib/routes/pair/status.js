@@ -1,6 +1,6 @@
-import { fail, json, method, readBody, setupError } from '../../lib/http.js';
-import { pairStatus } from '../../lib/pairing.js';
-import { rateLimit } from '../../lib/redis.js';
+import { fail, json, method, readBody, setupError } from '../../http.js';
+import { pairStatus } from '../../pairing.js';
+import { rateLimit } from '../../redis.js';
 
 const ip = (req) => String(req.headers['x-forwarded-for'] ?? 'unknown').split(',')[0].trim().slice(0, 80);
 export default async function handler(req, res) {

@@ -1,5 +1,5 @@
-import { json, method, requireDevice, setupError } from '../../lib/http.js';
-import { revokeDevice } from '../../lib/tasks.js';
+import { json, method, requireDevice, setupError } from '../../http.js';
+import { revokeDevice } from '../../tasks.js';
 
 export default async function handler(req, res) {
   if (!method(req, res, ['POST'])) return;

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { fail, json, method, requireDevice, setupError } from '../../lib/http.js';
-import { claimTasks } from '../../lib/tasks.js';
-import { rateLimit } from '../../lib/redis.js';
+import { fail, json, method, requireDevice, setupError } from '../../http.js';
+import { claimTasks } from '../../tasks.js';
+import { rateLimit } from '../../redis.js';
 
 export default async function handler(req, res) {
   if (!method(req, res, ['POST'])) return;

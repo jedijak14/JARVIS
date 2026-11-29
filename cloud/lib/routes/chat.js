@@ -1,6 +1,6 @@
-import { askCloud, getConversation, listConversations } from '../lib/chat.js';
-import { fail, json, method, readBody, requireSession, setupError } from '../lib/http.js';
-import { rateLimit } from '../lib/redis.js';
+import { askCloud, getConversation, listConversations } from '../chat.js';
+import { fail, json, method, readBody, requireSession, setupError } from '../http.js';
+import { rateLimit } from '../redis.js';
 
 export default async function handler(req, res) {
   if (!method(req, res, ['GET', 'POST'])) return;

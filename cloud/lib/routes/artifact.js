@@ -1,5 +1,5 @@
-import { getArtifact } from '../lib/chat.js';
-import { fail, json, method, requireSession, setupError } from '../lib/http.js';
+import { getArtifact } from '../chat.js';
+import { fail, json, method, requireSession, setupError } from '../http.js';
 
 export default async function handler(req, res) {
   if (!method(req, res, ['GET'])) return;

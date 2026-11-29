@@ -1,5 +1,5 @@
-import { json } from '../lib/http.js';
-import { redis } from '../lib/redis.js';
+import { json } from '../http.js';
+import { redis } from '../redis.js';
 
 export default async function handler(_req, res) {
   let storageConfigured = false;

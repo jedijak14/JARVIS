@@ -1,5 +1,5 @@
-import { clearSessionCookie, createOrReuseSession, json, method, originGuard, sessionFor, setupError } from '../lib/http.js';
-import { getJson, key, redis, sha256 } from '../lib/redis.js';
+import { clearSessionCookie, createOrReuseSession, json, method, originGuard, sessionFor, setupError } from '../http.js';
+import { getJson, key, redis, sha256 } from '../redis.js';
 
 export default async function handler(req, res) {
   if (!method(req, res, ['GET', 'DELETE']) || !originGuard(req, res)) return;
