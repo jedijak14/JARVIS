@@ -50,7 +50,7 @@ import { createSpeaker, espeakPitchOf, espeakSpeedOf, kokoroSpeedOf, voiceProble
 import { PRESETS as GW_PRESETS, PRESET as gwPreset, gatewayFor, keyLink as gwKeyLink, newGateway, providerId as gwProviderId, savedGateways } from './gateways.mjs';
 import { readCatalog } from './catalog.mjs';
 import { catalogProblem, gatewayKey, gatewayRows, registerGateways, removeGatewayKey, saveGatewayKey } from './gateway.mjs';
-import { DEFAULT_VOICE as KOKORO_VOICE, VOICES as KOKORO_VOICES, cacheDir as kokoroCache, install as kokoroInstall, installDir as kokoroInstallDir, moduleInstalled as kokoroInstalled, scan as kokoroScan } from './kokoro.mjs';
+import { DEFAULT_VOICE as KOKORO_VOICE, VOICES as KOKORO_VOICES, cacheDir as kokoroCache, install as kokoroInstall, moduleInstalled as kokoroInstalled, scan as kokoroScan } from './kokoro.mjs';
 import { createKokoroEngine } from './kokoro-engine.mjs';
 import { scanComputer } from './setup.mjs';
 import { ESPEAK_INSTALL, hasEspeak } from './audio.mjs';
@@ -147,7 +147,7 @@ const DEFAULTS = {
   fallbacks: ['', ''], // backup models, in order, for when the default hits its usage limit (limits.mjs)
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
   notch: 'off', // where I appear: 'off' (beside the cursor, default), 'drop' (the capsule) or 'spread' (a Mac's notch; see notchMode)
-  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: DEFAULT_LOOK, introDone: false,
+  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, setupOfferOff: false, setupOfferDismissed: 0, size: 'default', look: DEFAULT_LOOK, introDone: false,
   voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (one request per thing said) or 'live' (a hands-free call: it keeps listening)
   liveVoice: null, // the Gemini Live voice (a prebuilt one); null follows the look's Gemini voice
   liveEngine: DEFAULT_LIVE_ENGINE, // what a Live call runs on: 'local' (the brain and voice you already have) or 'gemini' (a Gemini Live call)
@@ -318,7 +318,8 @@ async function scanMachine(via = 'panel') {
 // ---------- Kokoro: the local voice Jarvis recommends (kokoro.mjs, kokoro-engine.mjs) ----------
 // Its model runs in its own worker process. sidekick.mjs owns it here: made once its setup is found (the scan
 // below), kept warm while it's picked, and closed on quit.
-const kokoro = { engine: null, finding: null, loading: null, installing: false, downloading: false, progress: null, error: null, auto: false };
+const kokoro = { engine: null, finding: null, loading: null, installing: false, downloading: false, progress: null, error: null, auto: false, log: '' };
+let firstScanDone = false; // the setup page is refreshed once, after Kokoro's first scan (see findKokoro)
 const kokoroVoice = () => (KOKORO_VOICES.some((v) => v.id === config.kokoroVoice) ? config.kokoroVoice : KOKORO_VOICE);
 // What the speaker talks to: Kokoro's engine, which the scan below makes once kokoro-js and its model are here.
 // (`engine` is null until then; every method answers "not set up" rather than throwing.)
@@ -337,22 +338,28 @@ async function askEspeak() {
   Object.assign(espeakKnown, { ok: !!r.ok, version: r.version ?? null, asked: true });
   return r;
 }
-// Where kokoro-js would be installed: the sidecar's own folder in a dev run; a packaged app's resources folder is
-// read-only, so JARVIS_KOKORO_DIR (set by the app) points at a writable folder in ~/Jarvis.
-const kokoroDir = () => process.env.JARVIS_KOKORO_DIR || kokoroInstallDir();
+// Where kokoro-js goes. A packaged app keeps the sidecar in its read-only resources folder, so the install lives in
+// the user's own Jarvis folder (~/Jarvis/Data/kokoro) instead; JARVIS_KOKORO_DIR still wins (tests, a shared copy).
+// This was the second reason the setup never finished in the app: npm was told to write into the app bundle.
+const kokoroDir = () => process.env.JARVIS_KOKORO_DIR || path.join(DATA_DIR, 'kokoro');
 const kokoroStatusObj = () => ({ ready: !!kokoro.engine?.loaded, finding: kokoro.finding, engine: kokoro.engine, loading: !!kokoro.loading });
 function kokoroWorker() {
   // In the app the worker is bundled beside sidekick.mjs (JARVIS_SIDECAR_DIR); in a dev run it's next to this file.
   const near = (name) => path.join(path.dirname(fileURLToPath(import.meta.url)), name);
   return process.env.JARVIS_KOKORO_WORKER || (process.env.JARVIS_SIDECAR_DIR ? path.join(process.env.JARVIS_SIDECAR_DIR, 'kokoro-worker.mjs') : near('kokoro-worker.mjs'));
 }
-function setKokoroEngine(finding) {
+function makeKokoroEngine() {
   if (kokoro.engine) return kokoro.engine;
-  // Installed (kokoro-js and its model) is the only case that can speak; the rest is the panel's setup button.
-  if (!(finding?.installed && finding?.cached) && finding?.engine !== 'kokoro-js') return null;
   kokoro.engine = createKokoroEngine({ dir: kokoroDir(), model: 'onnx-community/Kokoro-82M-v1.0-ONNX', dtype: 'q8', device: process.env.JARVIS_KOKORO_DEVICE || 'cpu', rate: 24_000, log: (kind, data) => logLine(kind, data), file: kokoroWorker() });
   kokoroHolder.engine = kokoro.engine;
   return kokoro.engine;
+}
+// From a scan: only a Kokoro that's installed with its model can speak, so that's the only one worth starting. The
+// install (below) makes one directly, because its model is what the download puts there.
+function setKokoroEngine(finding) {
+  if (kokoro.engine) return kokoro.engine;
+  if (!(finding?.installed && finding?.cached) && finding?.engine !== 'kokoro-js') return null;
+  return makeKokoroEngine();
 }
 // Finds Kokoro on this computer, and loads it when it's the voice picked (or the setup guide asks for its status).
 async function findKokoro({ load = false } = {}) {
@@ -364,27 +371,80 @@ async function findKokoro({ load = false } = {}) {
   const engine = setKokoroEngine(kokoro.finding);
   if (load && engine && tts().id === 'kokoro') await engine.load((p) => { kokoro.progress = p; }).catch(() => {});
   menu();
+  // The setup page's checklist counts Kokoro from this scan, so it's told once the answer is in (not before).
+  if (panelOpen && !firstScanDone) { firstScanDone = true; panel(); }
   return kokoro.finding;
 }
-// One click: install kokoro-js into the folder (npm), then download the model through it, progress going to the panel.
+// The setup guide's version: bump it and everyone who already finished setup is asked once more (v2 added the
+// Control apps permission).
+const SETUP_VERSION = 2;
+// The setup checklist, read from what's actually there (a brain picked, a voice installed, a key stored) rather
+// than from a flag, so it stays true when something is undone later.
+const setupDone = () => ({
+  model: !!(config.model && config.brain),
+  voice: tts().local ? !!(kokoro.finding?.installed) : hasVoiceKey(tts().id),
+  kokoro: !!(kokoro.finding?.installed && kokoro.finding?.cached),
+  keys: storedKeys.size > 0 || !!signedIn.get('local'),
+});
+// Whether setup is worth going back to: a brain or a voice still missing (a key is optional, the free ones aren't).
+const setupUnfinished = () => !config.model || !config.brain || !VOICE_OK || (tts().local && !kokoro.finding?.installed);
+const setupOffer = () => !!config.onboarded && (setupUnfinished()
+  ? config.setupOfferOff !== true
+  : config.setupOfferDismissed !== SETUP_VERSION);
+// Why the model download stopped, in words that say what to do: its voice comes from Hugging Face, which is the one
+// host a firewall or proxy is most likely to stand in front of (the package install above uses the npm registry).
+function downloadProblem(message) {
+  const m = String(message ?? '').trim();
+  if (/fetch failed|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|certificate|socket|network/i.test(m)) {
+    return `Kokoro's voice could not be downloaded (${m.slice(0, 200)}). This computer could not reach Hugging Face: check the connection or a proxy, then try again. The other voices still work.`;
+  }
+  return `Kokoro's voice did not finish downloading: ${m.slice(0, 300)}. Try again, and the download picks up where it stopped.`;
+}
+// Why a Kokoro install failed, in words that say what to do — the log's own last line is the detail, so it goes in
+// too rather than being replaced by a guess.
+const KOKORO_WHY = {
+  network: 'Jarvis could not reach the npm registry. If this computer is behind a proxy or offline, connect and try again.',
+  install: 'The files came down but kokoro-js could not be put in place. The detail below is what happened.',
+  disk: 'There was not enough room on this computer for kokoro-js. Free some space, then try again.',
+};
+function kokoroProblem(r) {
+  const why = KOKORO_WHY[r.reason] ?? 'The setup stopped partway. The detail below is what happened.';
+  const detail = String(r.log ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' · ');
+  return detail ? `${why} (${detail.slice(0, 300)})` : why;
+}
+// One click: install kokoro-js into the folder, then download the model through it, progress going to the panel.
 async function installKokoro() {
   if (kokoro.installing || kokoro.downloading) return panelNote('Kokoro is still being set up. One moment.');
   kokoro.installing = true; kokoro.error = null; menu(); if (onboarding) obState();
-  const r = await Promise.resolve().then(() => kokoroInstall({ dir: kokoroDir() })).catch((e) => ({ ok: false, reason: 'error', log: String(e?.message ?? e) }));
+  // Already installed, only the model missing (a download that stopped): nothing to install again.
+  const there = kokoroInstalled(kokoroDir());
+  const r = there ? { ok: true, reason: 'installed', log: 'already installed' }
+    : await Promise.resolve().then(() => kokoroInstall({ dir: kokoroDir() })).catch((e) => ({ ok: false, reason: 'error', log: String(e?.message ?? e) }));
   kokoro.installing = false;
   logLine('kokoro_install', { ok: r.ok, reason: r.reason });
   if (!r.ok) {
-    kokoro.error = r.reason === 'npm' ? 'npm was not found. Install Node.js 22 (it comes with npm), then try again.' : 'The install did not finish. Check your internet, then try again.';
+    kokoro.error = kokoroProblem(r);
+    kokoro.log = String(r.log ?? '').slice(-4000);
     menu(); if (onboarding) obState();
+    logLine('kokoro_install_failed', { reason: r.reason, log: kokoro.log.slice(-1200) });
     return panelNote(kokoro.error, true);
   }
   await findKokoro();
-  // The model files (about 90 MB): through kokoro-js, so its own cache and checksums are used.
+  // The model files (about 90 MB): through kokoro-js, so its own cache and checksums are used. The engine is made
+  // here directly — the scan only hands one out once its model is on disk, which is what this download is for.
   kokoro.downloading = true; menu(); if (onboarding) obState();
-  const d = await Promise.resolve().then(() => setKokoroEngine(kokoro.finding)?.load((p) => { kokoro.progress = p; menu(); if (onboarding) obState(); })).catch((e) => ({ ok: false, message: String(e?.message ?? e) }));
+  const d = await Promise.resolve().then(() => makeKokoroEngine().load((p) => { kokoro.progress = p; menu(); if (onboarding) obState(); })).catch((e) => ({ ok: false, message: String(e?.message ?? e) }));
   kokoro.downloading = false;
-  if (d && !d.ok) { kokoro.error = d.message ?? 'The model download did not finish.'; menu(); if (onboarding) obState(); return panelNote(kokoro.error, true); }
   await findKokoro();
+  menu(); if (onboarding) obState();
+  // Nothing here is called ready until it actually loaded: the voice is on the computer only once it has.
+  if (!d?.ok || !kokoro.engine?.loaded) {
+    kokoro.error = downloadProblem(d?.message);
+    logLine('kokoro_download_failed', { message: kokoro.error });
+    menu(); if (onboarding) obState();
+    return panelNote(kokoro.error, true);
+  }
+  kokoro.error = null;
   menu(); if (onboarding) obState();
   say('Kokoro is ready: a free voice on this computer. I can talk in it whenever you like.', 'happy');
   panelNote('Kokoro is ready. Pick it on the Speaking page and press Listen.');
@@ -2752,6 +2812,8 @@ function panelState() {
     // What the last Scan this computer found: local servers, models on disk, speech, the GPU (setup.mjs).
     machine: machine.last ? machine.state() : null,
     kokoro: kokoroState(),
+    // The setup page (the guide as a panel page) and Home's offer of it.
+    setup: { onboarded: !!config.onboarded, version: SETUP_VERSION, done: setupDone(), kokoro: kokoroState(), offer: setupOffer(), unfinished: setupUnfinished() },
     espeak: { ok: espeakKnown.ok, version: espeakKnown.version ?? null, install: ESPEAK_INSTALL[process.platform] ?? ESPEAK_INSTALL.linux },
     kokoroVoices: KOKORO_VOICES, kokoroVoice: kokoroVoice(), kokoroSpeed: config.kokoroSpeed, espeakSpeed: config.espeakSpeed, espeakPitch: config.espeakPitch,
     loggingIn,
@@ -3163,6 +3225,12 @@ async function onMenu(id, via) {
   else if (id === 'logs') fs.mkdir(LOG_DIR, { recursive: true, mode: 0o700 }).then(() => openUrl(LOG_DIR)).catch(() => {});
   else if (id === 'diagnostics') saveDiagnostics();
   else if (id === 'setup') send({ type: 'onboarding' });
+  // The Get set up page: run the guide again from the top (what's set up stays set up), or go to the step that
+  // changed in this version. Home's offer goes away until the next launch (or for good, once dismissed for good).
+  else if (id === 'setup_guide') { config.onboardStep = 0; saveConfig(); send({ type: 'onboarding' }); }
+  else if (id === 'setup_resume') { config.onboardStep = 1; saveConfig(); send({ type: 'onboarding' }); }
+  else if (id === 'setup_later') { config.setupOfferDismissed = SETUP_VERSION; saveConfig(); menu(); panelNote('Fine. Get set up is in the panel whenever you want it.'); }
+  else if (id === 'setup_never') { config.setupOfferOff = true; saveConfig(); menu(); panelNote('No more offers. The Get set up page is still there.'); }
   else if (id === 'intro') send({ type: 'onboarding', mode: 'chat' });
   else if (id === 'snap') areaSnap();
   else if (id === 'list') showList({ seconds: 20 });
@@ -3715,11 +3783,13 @@ refreshCodex(); // the crew's Codex slots count only once the CLI is checked, so
 // First run (or setup never finished): open the guide.
 // v2 added the "Control apps" (Accessibility) permission: people who finished setup before that
 // get the guide once more, on the permissions step.
-const SETUP_VERSION = 2;
 if (config.onboarded && (config.setupVersion ?? 0) < SETUP_VERSION) {
   config.onboarded = false; config.onboardStep = 1; saveConfig();
 }
 if (!config.onboarded) send({ type: 'onboarding' });
+// After the first run, setup is found in the panel: the Get set up page, and the offer of it on Home (menu(), from
+// state.setup.offer) — made once per launch while a brain or a voice is still missing, and once more when a version
+// adds a step. Both open the guide window itself, so there's one walkthrough, not two.
 // Just updated: the panel opens on What's new by itself, once, a moment after launch. whatsNewFrom (the version
 // before) marks which changes are this update's.
 {

@@ -352,6 +352,22 @@
   }
 
   // ---------------------------------------------------------------- Home
+  // Home's offer of the setup guide: it comes back every launch until setup is done, and once more when a version
+  // adds a step. Two ways out, so it never nags more than it has to.
+  function setupOffer() {
+    const s = state.setup;
+    if (!s || !s.offer) return null;
+    const left = Object.entries(s.done ?? {}).filter(([k, v]) => !v && k !== 'keys').length;
+    return el('div', { className: 'group setup-offer' },
+      el('div', { className: 'ghead' }, el('h2', {}, s.onboarded ? 'Finish setting up' : `Set up ${state.name ?? 'Jarvis'}`),
+        el('p', { textContent: s.onboarded
+          ? `${left ? `${left} thing${left === 1 ? '' : 's'} still ${left === 1 ? 'is' : 'are'} open. ` : ''}It takes a few minutes, and nothing is lost by stopping.`
+          : 'A few short steps: a brain, a voice, and how to talk to it.' })),
+      el('div', { className: 'actions' },
+        btn('Open the setup guide', () => act('setup_guide', true), { kind: 'primary', k: 'setup-open', wide: true }),
+        btn('Not now', () => act('setup_later'), { k: 'setup-later' }),
+        btn('Never ask again', () => act('setup_never'), { k: 'setup-never' })));
+  }
   function home() {
     const u = state.update;
     const mac = state.os === 'mac';
@@ -366,8 +382,47 @@
           state.snap ?? mac ? btn('Ask about an area', () => act('snap', true), { k: 'snap' }) : null,
           state.busy ? btn('Stop', () => act('stop'), { k: 'stop' }) : btn('New chat', () => act('new'), { k: 'new', disabled: !state.canNew, aria: 'Start a new conversation' }),
           mac ? null : btn(`Show ${state.name}`, () => act('show', true), { k: 'show' }))),
+      setupOffer(),
       recentList(),
     ].flat();
+  }
+  // ---------------------------------------------------------------- Get set up
+  // The setup guide as a page, where it can be found any time: what's done, what's left, and the guide itself a
+  // click away on the step that's next. Setup used to exist only on a first run (and under Help afterwards), so a
+  // brain or a voice left unpicked was hard to find again.
+  function setupPage() {
+    const s = state.setup ?? { done: {}, unfinished: false };
+    const K = state.kokoro ?? s.kokoro ?? {};
+    const name = state.name ?? 'Jarvis';
+    const row = (done, title, why, ...actions) => el('div', { className: 'setting' },
+      el('span', {}, done == null ? null : el('span', { className: 'setup-mark', 'aria-hidden': 'true', textContent: done ? '✓' : '○' }),
+        title, done == null ? null : el('span', { className: 'sr-only', textContent: done ? '. Done.' : '. Not done yet.' }),
+        el('small', { textContent: why })),
+      el('span', { className: 'row-btns' }, ...actions.filter(Boolean)));
+    const kokoroWhy = K.error ? `Not working: ${K.error}`
+      : K.installing || K.downloading ? 'Setting up…'
+      : K.ready ? `Ready · free and offline${K.device ? ` · ${K.device}` : ''}`
+      : K.installed && !K.cached ? 'Installed. Its voice downloads the first time it speaks (about 90 MB).'
+      : 'Not on this computer yet. Set it up once and it speaks for free, offline.';
+    const kokoroAction = K.ready || K.installing || K.downloading ? (K.ready ? link('Check again', () => act('kokoro_check'), { k: 'setup-kokoro-check' }) : null)
+      : link(K.installed ? 'Try again' : 'Set up Kokoro', () => act('kokoro_setup'), { k: 'setup-kokoro', aria: 'Set up Kokoro on this computer' });
+    return [
+      group('Get set up', s.unfinished
+        ? `A few things are still open. ${name} works without them, and you can finish them whenever you like.`
+        : `Everything on this page is set up. Come back any time to change something, or to walk the guide again.`,
+        null,
+        row(null, 'Walk through it', 'The whole guide, a step at a time. What is set up already stays set up.', link('Open the guide', () => act('setup_guide', true), { k: 'setup-guide' })),
+        s.onboarded && s.version ? row(null, 'What changed in this version', `The one step the guide added in version ${s.version}.`, link('Show it', () => act('setup_resume', true), { k: 'setup-resume' })) : null,
+        row(s.done.model, 'A brain', s.done.model ? 'Picked. That is the model that does the thinking.' : 'No model picked yet: pick one on the Model page, or let the guide walk you through it.', link('Open Model', () => show('model'), { k: 'setup-model' })),
+        row(s.done.voice, 'A voice', s.done.voice ? 'Set up. Listening and talking both work.' : 'Not picked yet: the free voices are on this computer, and Kokoro is a free voice that runs offline.', link('Open Speaking', () => show('speaking'), { k: 'setup-speaking' })),
+        row(s.done.kokoro, 'Kokoro, the free voice', kokoroWhy, kokoroAction, link('Kokoro settings', () => show('speaking'), { k: 'setup-kokoro-page', aria: 'Open the Speaking page for Kokoro' })),
+        row(s.done.keys, 'A key or a sign-in', s.done.keys ? 'At least one is in place.' : 'Optional: the free local brain works without one. A key adds the online models and the paid voices.', link('Open Model', () => show('model'), { k: 'setup-keys' })),
+      ),
+      group('If something will not install', 'The panel keeps the last reason it stopped, in full, under Help on the General page.', null,
+        el('div', { className: 'links' },
+          link('Show logs', () => act('logs'), { k: 'setup-logs' }),
+          link('Save diagnostics', () => act('diagnostics'), { k: 'setup-diag', aria: 'Save a diagnostics file to send when something goes wrong' }))),
+    ];
   }
   function recentList() {
     const { box, nav } = paged('recent', state.recent, (r) => el('li', { className: `item ${r.kind}` },
@@ -1121,7 +1176,7 @@
       // Help (it was on the About page): the setup guide, the logs and a diagnostics file to send.
       group('Help', null, null,
         el('div', { className: 'links' },
-          link('Setup guide', () => act('setup', true), { k: 'setup' }),
+          link('Setup guide', () => show('setup'), { k: 'setup' }),
           link('Show logs', () => act('logs'), { k: 'logs' }),
           link('Save diagnostics', () => act('diagnostics'), { k: 'diagnostics', aria: 'Save a diagnostics file to send when something goes wrong' }),
           // Only once there is one: the latest error anyone saw, in full, for pasting into a report.
@@ -1284,7 +1339,7 @@
   }
 
   // ---------------------------------------------------------------- render
-  const PANES = { home, memory, abilities: abilitiesPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, secondbrain: secondBrainPage, whatsnew: whatsNewPage };
+  const PANES = { home, setup: setupPage, memory, abilities: abilitiesPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, secondbrain: secondBrainPage, whatsnew: whatsNewPage };
   // focusKey: what to focus after (a data-k, or an element id); otherwise whatever had focus keeps it.
   function render(focusKey, animate = false) {
     if (!state) return;
@@ -1497,10 +1552,17 @@
         disk: [{ label: 'Ollama', count: 4, size: 9.2 }, { label: 'LM Studio', count: 2, size: 4.1 }], lines: [] } : null,
       kokoro: q.has('kokoro') ? {
         ready: q.get('kokoro') === 'ready', installed: q.get('kokoro') !== 'off', cached: q.get('kokoro') !== 'off',
-        loading: q.get('kokoro') === 'busy', downloading: false, installing: false, error: q.get('kokoro') === 'error' ? 'The download stopped halfway. Check your internet, then try again.' : null,
+        loading: q.get('kokoro') === 'busy', downloading: false, installing: false, error: q.get('kokoro') === 'error' ? 'Jarvis could not reach the npm registry. If this computer is behind a proxy or offline, connect and try again. (kokoro-js: fetch failed)' : null,
         device: q.get('kokoro') === 'ready' ? 'cpu' : null, size: '90 MB', installSize: '250 MB', dir: '/Users/you/Library/Application Support/Jarvis/kokoro', gpu: null,
       } : { ready: false, installed: false, cached: false, loading: false, downloading: false, installing: false, error: null, device: null, size: '90 MB', installSize: '250 MB' },
       kokoroSpeed: 1,
+      // ?fresh: never finished setup, so Home offers the guide and Get set up shows what's left (?kokoro=off is the
+      // same, with a local voice picked and nothing installed).
+      setup: {
+        onboarded: !q.has('fresh'), version: 2,
+        done: { model: !q.has('fresh'), voice: !q.has('fresh'), kokoro: q.get('kokoro') === 'ready', keys: !q.has('fresh') },
+        offer: q.has('fresh') || q.get('kokoro') === 'off', unfinished: q.has('fresh'),
+      },
       espeak: { ok: q.has('espeak'), version: q.has('espeak') ? '1.52.0' : null, install: 'brew install espeak-ng (or your package manager)' }, espeakSpeed: 165, espeakPitch: 48,
       loggingIn: null,
       recent: [

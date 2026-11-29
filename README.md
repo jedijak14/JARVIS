@@ -126,6 +126,14 @@ show       ⌃ + ⌥ + S    Ctrl + Shift + S
 - **Any provider with an API key**: the Model page's *Add service* takes a key for the services above, or any
   OpenAI-compatible address, and each one shows up beside Claude and Gemini with the models it serves.
 
+## Setup, any time
+
+First launch opens the setup guide by itself: permissions, a brain, a voice, keys, a first conversation, a second
+brain. Afterwards it's a page of the panel, **Get set up**, with a checklist read from what's actually there (a model
+picked, a voice installed, a key stored) and two buttons: walk the whole guide again, or jump to the step this
+version added. Home offers it once per launch while a brain or a voice is still missing — "not now" quiets it for
+the rest of the launch, "never ask again" for good.
+
 ## Voice
 
 ```md
@@ -138,8 +146,10 @@ show       ⌃ + ⌥ + S    Ctrl + Shift + S
 - Gemini       key or your Gemini sign-in
 ```
 
-- **Kokoro** is the local voice Jarvis recommends: natural speech, nothing leaves the computer. The Speaking page sets
-  it up in one click (about 90 MB, once) and offers its voices and speed.
+- **Kokoro** is the local voice Jarvis recommends: natural speech, nothing leaves the computer. The Speaking page (or
+  the setup guide) sets it up in one click: jarvis fetches it from the npm registry itself, so there's no Node.js or
+  npm to install first, and the model comes down once (about 90 MB). When something does stop it, the panel says
+  what, not "check your internet".
 - **eSpeak NG** is the fallback: tiny, offline, every language. Jarvis finds it if it's installed and shows the command
   to install it if not.
 - The Model page's *Scan* finds local servers already running (Ollama, LM Studio, llama.cpp), models already on disk

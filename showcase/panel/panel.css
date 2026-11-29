@@ -273,6 +273,14 @@ html, body { height: 100%; background: transparent; }
 .setting > span { min-width: 0; font-size: var(--t-body); line-height: 1.35; color: var(--ink); }
 .setting > span small { display: block; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .setting .link { white-space: nowrap; }
+/* Get set up: a tick (or a ring) in front of each thing, so what's done and what's left read at a glance. */
+.setup-mark { display: inline-block; width: 1.2em; margin-inline-end: 2px; color: var(--ink-3); text-align: center; }
+.setting:has(> span > .setup-mark:first-child) > span { display: block; }
+.setting > span > .setup-mark { color: var(--ink-2); }
+/* Home's offer of the guide: set apart from the actions above it, and quiet enough not to shout. */
+.setup-offer { padding: var(--step) 0 0; border-top: 1px solid var(--line); }
+.setup-offer .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.setup-offer .link { justify-self: start; }
 .picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .picks .chord { padding: 4px; }
 .picks .cap { height: 26px; min-width: 0; padding: 0 9px 2px; font-size: var(--t-small); }
