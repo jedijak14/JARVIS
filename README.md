@@ -28,14 +28,22 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.sh | bash
 ```
 
-Windows (PowerShell):
+Windows (PowerShell 5.1 or 7):
 
 ```powershell
 irm https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.ps1 | iex
 ```
 
-All three installers download the newest published release. If this repo has none yet, the one-liner says so and
-prints the build-from-source steps instead of failing on a 404.
+In a Command Prompt, the same script runs through curl.exe:
+
+```bat
+curl.exe -fsSL https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
+```
+
+Each one downloads the newest published release from **this** repo and installs it silently, per user, no admin
+prompt. [v0.2.12](https://github.com/jedijak14/JARVIS/releases/latest) has the Windows installer, the Mac DMGs (Apple
+silicon and Intel) and the Linux AppImage. If the newest release is missing an asset, the scripts say so and print the
+build-from-source steps below instead of stopping on a 404.
 
 Build from source instead:
 
