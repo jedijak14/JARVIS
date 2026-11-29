@@ -66,3 +66,8 @@ export function createRelayClient(baseUrl, fetchImpl = globalThis.fetch) {
     unpair: (device) => call('device/unpair', { method: 'POST', body: {}, device }),
   };
 }
+
+/** Uses the saved pairing origin when cancelling a desktop's credentials and queued tasks. */
+export function unpairRelayDevice(device, fetchImpl) {
+  return createRelayClient(device?.baseUrl, fetchImpl).unpair(device);
+}

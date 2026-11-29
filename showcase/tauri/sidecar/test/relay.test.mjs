@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { canPollRelay, createRelayClient, newDeviceCredentials, normalizeRelayUrl, RelayError, shouldSkipAllow } from '../relay.mjs';
+import { canPollRelay, createRelayClient, newDeviceCredentials, normalizeRelayUrl, RelayError, shouldSkipAllow, unpairRelayDevice } from '../relay.mjs';
 
 assert.equal(normalizeRelayUrl(' https://relay.example.test/ '), 'https://relay.example.test');
 assert.equal(normalizeRelayUrl('http://localhost:3000'), 'http://localhost:3000');
@@ -41,6 +41,16 @@ await client.pairStatus({ id: 'a'.repeat(32), pollToken: 'secret-poll-token' });
 assert.equal(request.url, 'https://relay.example.test/api/pair/status');
 assert.equal(request.options.method, 'POST');
 assert.equal(request.options.body, JSON.stringify({ id: 'a'.repeat(32), pollToken: 'secret-poll-token' }), 'poll secrets stay out of URL logs');
+const savedDevice = { ...credentials, baseUrl: 'https://relay.example.test' };
+await unpairRelayDevice(savedDevice, async (url, options) => {
+  request = { url, options };
+  return { ok: true, status: 200, json: async () => ({}) };
+});
+assert.equal(request.url, 'https://relay.example.test/api/device/unpair', 'unpair uses the saved Relay origin');
+assert.equal(request.options.method, 'POST');
+assert.equal(request.options.headers.authorization, `Bearer ${savedDevice.deviceToken}`);
+assert.equal(request.options.headers['x-jarvis-device-id'], savedDevice.deviceId);
+assert.equal(request.options.body, '{}');
 const failing = createRelayClient('https://relay.example.test', async () => ({ ok: false, status: 401, json: async () => ({ error: 'Pairing expired.' }) }));
 await assert.rejects(failing.poll(credentials), /Pairing expired/);
 console.log('relay client tests: passed');

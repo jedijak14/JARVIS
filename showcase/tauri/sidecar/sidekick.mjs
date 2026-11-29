@@ -64,7 +64,7 @@ import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
-import { canPollRelay, createRelayClient, newDeviceCredentials, normalizeRelayUrl, shouldSkipAllow } from './relay.mjs';
+import { canPollRelay, createRelayClient, newDeviceCredentials, normalizeRelayUrl, shouldSkipAllow, unpairRelayDevice } from './relay.mjs';
 import { createRelayJournal } from './relay-journal.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -496,7 +496,7 @@ async function handleRelaySystemState(message) {
 async function forgetRelayPairing() {
   if (relayCurrentTask) throw new Error('Wait for the current Relay task to finish before unpairing.');
   const device = relayDevice || await readRelayDevice({ allowLegacy: true });
-  await createRelayClient(device).unpair(device);
+  await unpairRelayDevice(device);
   await secrets.delete('jarvis-relay-device');
   relayUnlocked = false; relayDevice = null; relayPresenceState = 'locked'; config.relayPaired = false; saveConfig();
   clearTimeout(relayPollTimer); relayPollTimer = null;
