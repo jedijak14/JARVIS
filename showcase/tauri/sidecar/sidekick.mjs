@@ -67,7 +67,7 @@ import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
 import { canCircle, canSnap, cleanMics, highlightChord, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
-import { openAuth, accountKeys, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
+import { openAuth, accountKeys, fallbackModel, isOwnProvider, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
 import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
 import { detailsText, explain } from './errors.mjs';
@@ -105,7 +105,7 @@ const say = (text, mood) => (onboarding ? ob({ kind: 'say', text, mood }) : ui({
 const sayOut = say;
 
 const VERSION = process.env.JARVIS_VERSION || '0.0.0';
-const UPDATE_REPO = 'EricTechPro/jarvis';
+const UPDATE_REPO = 'jedijak14/JARVIS';
 const HOME = os.homedir();
 // The default second brain's folder name, "<First> OS" (EricTech OS on Eric's Mac), read once.
 const BRAIN_NAME = brainName(accountNames({ user: (() => { try { return os.userInfo().username; } catch { return ''; } })() }));
@@ -122,7 +122,7 @@ const OAUTH = {
   // The current sign-in's ID token skips OpenAI's account picker.
   openai: async (cb, signal) => { const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null); return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal }); },
 };
-const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models' };
+const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), nvidia: 'NVIDIA NIM', local: 'Local models' };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
 const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
@@ -637,6 +637,12 @@ async function refreshAuthNow() {
   for (const k of servers().map((x) => `local:${x.id}`)) jobs.push(auth.hasCredentials(k).catch(() => false).then((ok) => { if (ok) storedKeys.add(k); else storedKeys.delete(k); }));
   await Promise.all(jobs);
 }
+// Whether a card of the guide is lit: gg-core's providers from keyOn, and NVIDIA from whether it's a service here.
+function ownKeyOn(id) {
+  if (!isOwnProvider(id)) return keyOn.get(id);
+  return gatewayList().some((g) => g.preset === id);
+}
+
 // The local servers: Ollama, LM Studio and the ones the user added. Their models are found when they're connected:
 // those that can see and use tools. local.windows: the context Ollama really serves each model with, measured once
 // it's loaded (until then gg-core may guess 4k). local.status: each connected server's last answer, by id.
@@ -2119,6 +2125,8 @@ async function oauthLogin(provider, id = `l${++loginSeq}`) {
 
 // `id`: a provider, or one kind of its key ('kimi-code' vs 'moonshot', as keyKinds lists them).
 async function apiKeyLogin(id, given) {
+  // NVIDIA: not a gg-core provider, so its key is the service's (gateways.mjs's nvidia preset), added like any other.
+  if (isOwnProvider(id)) return addOwnProvider(id, given);
   const provider = storageKeyProvider(id);
   const meta = AUTH_PROVIDERS.find((p) => p.value === provider);
   if (!meta?.methods?.includes('apikey')) return;
@@ -2135,6 +2143,22 @@ async function apiKeyLogin(id, given) {
   menu();
   if (onboarding) { ob({ kind: 'login', provider: id, phase: 'done' }); obState(); }
   else say(`Got it. ${PROVIDER_LABELS[provider]} is connected.`, 'happy');
+}
+
+// The card for one of ours (NVIDIA): its key is checked and its model list read by addGateway, under the name of its
+// preset, so it becomes a service like any other the user adds. A key that's already there is replaced. → whether it
+// is connected now (addGateway says why when it isn't).
+async function addOwnProvider(id, given) {
+  const preset = gwPreset(id) ?? GW_PRESETS[0];
+  const key = String(given ?? '').trim() || (await ask({ prompt: `Paste your ${preset.company} API key`, placeholder: 'API key', mask: true }));
+  if (!key) return false;
+  const had = gatewayList().find((g) => g.preset === preset.id && g.baseUrl === preset.baseUrl);
+  if (had) { await changeGatewayKey(had.id, key); return true; }
+  await addGateway({ preset: preset.id, key: key.slice(0, 4000) });
+  if (!gatewayList().some((g) => g.preset === preset.id)) return false; // it didn't go through; addGateway said why
+  if (onboarding) { ob({ kind: 'login', provider: id, phase: 'done' }); obState(); }
+  else say(`${preset.company} is connected. Pick one of its models on the Model page.`, 'happy');
+  return true;
 }
 
 // The services added with an API key: their models are registered before the Model menu is first built, so the
@@ -2603,7 +2627,7 @@ async function saveDiagnostics() {
     logLine('diagnostics', { bytes: (await fs.stat(file)).size });
     reveal(file);
     const where = path.basename(path.dirname(file)) || 'your home folder';
-    say(`Saved ${path.basename(file)} in ${where}. Attach it to an issue at github.com/EricTechPro/jarvis/issues, or send it to whoever is helping you.`, 'happy');
+    say(`Saved ${path.basename(file)} in ${where}. Attach it to an issue at github.com/jedijak14/JARVIS/issues, or send it to whoever is helping you.`, 'happy');
     panelNote(`Saved ${path.basename(file)} in ${where}.`);
   } catch (e) {
     console.error('diagnostics', e);
@@ -2771,6 +2795,8 @@ let langInfo = null; // what the voice helper settled on for it: { id, engine, o
 const liveTalk = () => MAC && voiceModeOf(config) === 'live' && liveEngineOf(config) === 'gemini';
 // What a Live call needs to work: the mic, and a key or a downloaded model to hear with. The local call also needs a
 // voice to answer in (spoken replies), since its answers are said, not streamed.
+// A Live call needs no key and no quota on the local engine: the brain is whatever model is picked (a free key's, a
+// local one, or a paid one they already have) and the voice is the one set up here, so nothing is metered per call.
 const liveReady = () => VOICE_OK && voiceReady() && (liveEngineOf(config) === 'local' ? VOICE_ON() : true);
 const liveNotReady = () => (liveEngineOf(config) === 'local' && !VOICE_ON() ? 'A Live call answers out loud, so it needs spoken replies: turn on Voice and text on the Speaking page.' : voiceReady() ? 'I need a voice on this computer to hear you. Check the Listening page in Settings.' : 'My speech model isn\'t downloaded yet. Check the Listening page in Settings.');
 const voiceConfig = () => {
@@ -3304,7 +3330,8 @@ function obState() {
     voiceMode: voiceModeOf(config), // the step-2 pick: Classic (any brain) or Live (hands-free; Gemini Live when a Gemini key is there)
     liveEngine: liveEngineOf(config), liveEngines: LIVE_ENGINES, geminiLiveKey: !!ttsKeys.gemini,
     oauth: signInCards(Object.keys(OAUTH), (id) => oauthOn.get(id), PROVIDER_LABELS),
-    apikey: keyCards(AUTH_PROVIDERS, (id) => keyOn.get(id)),
+    // NVIDIA's card lights when its key has been saved and it's added as a service (ownKeyOn), not from gg-core.
+    apikey: keyCards(AUTH_PROVIDERS, (id) => ownKeyOn(id)),
     connected: current && signedIn.get(config.provider) ? { provider: PROVIDER_LABELS[config.provider] ?? config.provider, model: current.name } : null,
     keys: keys(),
     actions: config.allowActions,
@@ -3446,7 +3473,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const id = typeof m.kind === 'string' ? m.kind : m.provider;
     const label = PROVIDER_LABELS[m.provider] ?? m.provider;
     if (storageKeyProvider(id) !== m.provider) return;
-    apiKeyLogin(id, m.key.slice(0, 1000)).then(() => panelNote(signedIn.get(m.provider) ? `${label} is connected.` : `That ${label} key didn't work.`, !signedIn.get(m.provider)))
+    // NVIDIA's answer is addOwnProvider's own (addGateway has already said what was wrong); gg-core's from signedIn.
+    apiKeyLogin(id, m.key.slice(0, 1000)).then((ok) => {
+      const on = isOwnProvider(id) ? !!ok : signedIn.get(m.provider);
+      if (!isOwnProvider(id) || !ok) panelNote(on ? `${label} is connected.` : `That ${label} key didn't work.`, !on);
+    })
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'ob_scan') {
     scanMachine('guide').catch(() => {});

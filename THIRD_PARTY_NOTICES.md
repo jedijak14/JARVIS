@@ -1,6 +1,6 @@
 # Third-party notices
 
-Roamies is licensed under [AGPL-3.0](LICENSE). It builds on the components below, each under its own license.
+Jarvis is licensed under [AGPL-3.0](LICENSE), and is a modified version of [Roamies](https://github.com/KenKaiii/Roamies) by Ken Kai, also AGPL-3.0 (see [Credits](README.md#credits)). It builds on the components below, each under its own license.
 
 | Component | How it's used | License |
 | --------- | ------------- | ------- |

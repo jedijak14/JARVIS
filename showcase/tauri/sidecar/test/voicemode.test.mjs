@@ -80,10 +80,14 @@ assert.match(ob, /voiceMode: voiceModeOf\(config\)/, 'obState reports the mode, 
 assert.match(page, /id="ai-version" role="radiogroup"/);
 assert.match(page, /class="providers" id="providers"/, 'three sign-in cards a row, not two');
 assert.match(guide, /send\(\{ type: 'ob_voicemode', mode: id \}\)/);
-assert.match(guide, /\['classic', 'Classic', 'Type or talk, any AI you have'\], \['live', 'Live', 'Talk out loud in real time, uses Gemini'\]/);
+assert.match(guide, /\['classic', 'Classic', 'Type or talk, any AI you have'\], \['live', 'Live', 'Talk out loud in real time'\]/,
+  'Live is not sold as Gemini-only: this voice needs no Gemini key');
+assert.match(guide, /ai\.engine\(\) === 'gemini' \? ai\.geminiOn\(\) : !!state\?\.connected/, 'the step can go on from Live on this voice alone');
 assert.match(guide, /ver: \(\) => ai\.version \?\? \(state\?\.voiceMode === 'live' \? 'live' : 'classic'\)/, 'Classic unless Live was saved');
-assert.match(guide, /ready: \(\) => \(ai\.ver\(\) === 'live' \? ai\.geminiOn\(\) : !!state\?\.connected\)/, 'Live continues on a Gemini key');
-assert.match(guide, /if \(live\) ai\.key = 'gemini';/, 'Live shows the Gemini key field straight away');
+assert.match(guide, /ready: \(\) => \(ai\.ver\(\) !== 'live' \? !!state\?\.connected : ai\.engine\(\) === 'gemini' \? ai\.geminiOn\(\) : !!state\?\.connected\)/,
+  'Live continues on a Gemini key when it is Gemini Live, and on the brain alone when it is this voice');
+assert.match(guide, /if \(live\) ai\.key = ai\.engine\(\) === 'gemini' \? 'gemini' : ai\.key === 'gemini' \? null : ai\.key;/,
+  'Gemini Live shows the Gemini key field straight away; this voice closes it');
 assert.match(guide, /\.\.\.\(gem \? \[ai\.geminiCard\(gem\)\] : \[\]\)/, 'Classic lists a Gemini card after the sign-ins');
 assert.match(guide, /name: 'ai',[^\n]*ready: \(\) => ai\.ready\(\)/);
 assert.match(guide, /'sizes', 'ai-version', 'ai-live-engine'\]\)/, 'arrow keys move between Classic and Live');
@@ -96,7 +100,8 @@ assert.match(side, /voice: liveVoiceOf\(config, geminiVoice\(\)\), tools, system
 // nothing else (no Gemini key); Gemini Live opens the Gemini key field.
 assert.match(page, /id="ai-live-engine" role="radiogroup"/);
 assert.match(guide, /send\(\{ type: 'ob_liveengine', engine: id \}\)/);
-assert.match(guide, /\['local', 'This voice', 'Any model, any voice, no extra key'\], \['gemini', 'Gemini Live', 'Speech to speech, needs a Gemini key'\]/);
+assert.match(guide, /\['local', 'This voice', 'Free and unlimited[^']*'\], \['gemini', 'Gemini Live', 'Speech to speech, needs a Gemini key and its quota'\]/);
+assert.match(LIVE_ENGINE_WHY.local, /Free and unlimited/, 'the local call is the free, unlimited one');
 assert.match(side, /m\.type === 'ob_liveengine'\) \{ switchLiveEngine\(String\(m\.engine \?\? ''\)\); obState\(\); \}/, 'the setup pick saves through switchLiveEngine');
 assert.match(ob, /liveEngine: liveEngineOf\(config\), liveEngines: LIVE_ENGINES/, 'obState reports it, so setup starts on the saved one');
 

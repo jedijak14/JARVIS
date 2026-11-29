@@ -14,9 +14,7 @@
 <img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-0969da?style=flat-square">
 </p>
 
-<p>⭐ Star it · <a href="https://www.skool.com/erictech">Join the community →</a></p>
-
-<p>🎤 DevFest Vancouver 2026 talk: <a href="slides/Gemini%20Live%20Agents.pdf"><strong>Gemini Live Agents slides (PDF)</strong></a> · <a href="slides/">deck folder</a></p>
+<p>⭐ Star it · <a href="https://github.com/jedijak14/JARVIS/issues">Report a bug →</a></p>
 
 <p><a href="#install">Install</a> · <a href="#how-it-works">How it works</a> · <a href="#second-brain">Second brain</a> · <a href="#models">Models</a> · <a href="#safety">Safety</a></p>
 
@@ -27,20 +25,20 @@
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.sh | bash
 ```
 
 Windows (PowerShell):
 
 ```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
+curl.exe -fsSL https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
 ```
 
 Build from source instead:
 
 ```bash
-git clone https://github.com/EricTechPro/jarvis.git
-cd jarvis/showcase/tauri
+git clone https://github.com/jedijak14/JARVIS.git
+cd JARVIS/showcase/tauri
 (cd sidecar && npm ci && npm test)
 ./build.sh
 ```
@@ -111,6 +109,9 @@ show       ⌃ + ⌥ + S    Ctrl + Shift + S
 
 - Free Gemini key: [AI Studio](https://aistudio.google.com/apikey)
 - Local models need vision, tool calls, **32k+ context**
+- **NVIDIA NIM** is a provider of its own: pick it in the setup guide's key cards, paste a key from
+  [build.nvidia.com](https://build.nvidia.com/) (free credits to start), and its models appear beside Claude's and
+  Gemini's. One key covers Llama, Nemotron, DeepSeek, Qwen and the rest of its catalog.
 - **Any provider with an API key**: the Model page's *Add service* takes a key for the services above, or any
   OpenAI-compatible address, and each one shows up beside Claude and Gemini with the models it serves.
 
@@ -138,10 +139,11 @@ show       ⌃ + ⌥ + S    Ctrl + Shift + S
 Live is a conversation: talk, get an answer out loud, and the mic opens again by itself, so you never press a key
 between turns. It runs on what you already set up, and there are two ways to do it (Speaking page, or the setup guide):
 
-- **This voice** (default): your own model and your own voice. What you say goes through the same brain, tools and
-  memory as Classic, and the answer is read out in whichever voice you picked above (Kokoro works offline). Any
-  provider, any key, no Gemini Live quota.
-- **Gemini Live**: speech to speech over one connection in one of Gemini's 30 voices. Needs a Gemini API key.
+- **This voice** (default, free and unlimited): your own model and your own voice. What you say goes through the same
+  brain, tools and memory as Classic, and the answer is read out in whichever voice you picked above (Kokoro runs on
+  this computer). Any provider, any key, nothing metered per call and no Gemini Live quota to run out of.
+- **Gemini Live**: speech to speech over one connection in one of Gemini's 30 voices. Needs a Gemini API key and its
+  own quota.
 
 Tap `⌃⌥` (Ctrl + Alt on Windows) to talk, and again to talk over the answer. Esc hangs up.
 
@@ -169,12 +171,12 @@ Risky things start off. Defaults:
 
 ## Credits
 
-- Based on [Roamies](https://github.com/KenKaiii/Roamies) by Ken Kai
-- Agent: Ken Kai's [gg-framework](https://github.com/KenKaiii/gg-framework)
-- Modified by Eric Tech, 2026-11-22: renamed, second brain, updater off
+- Jarvis: [jedijak14/JARVIS](https://github.com/jedijak14/JARVIS), AGPL-3.0
+- Based on [Roamies](https://github.com/KenKaiii/Roamies) by Ken Kai (AGPL-3.0), with its agent framework
+  [gg-framework](https://github.com/KenKaiii/gg-framework)
 - License: [AGPL-3.0](LICENSE). Share source if you ship changes
 - Other licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
-<sub>Art by Ken Kai. Not affiliated with Marvel, Disney or Valve. [Takedown request](https://github.com/EricTechPro/jarvis/issues)</sub>
+<sub>Art by Ken Kai. Not affiliated with Marvel, Disney or Valve. [Takedown request](https://github.com/jedijak14/JARVIS/issues)</sub>
 
-<p align="center"><sub>Made by Eric Tech</sub></p>
+

@@ -910,7 +910,7 @@
         picks('Voice mode', [['classic', 'Classic'], ['live', 'Live']], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
           { classic: 'I listen, think, then speak, one sentence at a time.', live: 'Hands-free: I keep listening, and the mic opens by itself after I answer.' }),
         // What a Live call runs on: the usual brain and voice (any model, any voice), or a Gemini Live call.
-        state.voiceMode === 'live' ? picks('Live voice', (state.liveEngines ?? []).map(([id, why]) => [id, id === 'gemini' ? 'Gemini Live' : 'This voice']), state.liveEngine ?? 'local', (x) => act(`liveengine_${x}`), 'liveengine',
+        state.voiceMode === 'live' ? picks('Live voice', (state.liveEngines ?? []).map(([id, why]) => [id, id === 'gemini' ? 'Gemini Live' : 'This voice (free, unlimited)']), state.liveEngine ?? 'local', (x) => act(`liveengine_${x}`), 'liveengine',
           Object.fromEntries((state.liveEngines ?? []).map(([id, why]) => [id, why]))) : null,
         state.voiceMode === 'live' && state.liveEngine === 'gemini' && !state.geminiLiveKey
           ? el('p', { className: 'why wrap', textContent: 'A Gemini Live call needs a Gemini key: add one under Voice provider above, or on the Model page.' }) : null),

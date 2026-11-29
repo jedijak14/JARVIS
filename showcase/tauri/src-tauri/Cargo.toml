@@ -4,8 +4,8 @@ version = "0.2.12"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "Jarvis: an AI desktop companion (based on Roamies)"
-repository = "https://github.com/EricTechPro/jarvis"
-homepage = "https://github.com/EricTechPro/jarvis"
+repository = "https://github.com/jedijak14/JARVIS"
+homepage = "https://github.com/jedijak14/JARVIS"
 
 [build-dependencies]
 tauri-build = { version = "=2.7.6", features = [] }
