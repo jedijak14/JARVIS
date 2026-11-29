@@ -92,7 +92,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 { // Not running: an "offline" error before any audio.
   const { v, got } = run();
   v.open(); v.say('Hi.');
-  FakeWS.last.onerror?.(); 
+  FakeWS.last.onerror?.();
   assert.equal(got.errors[0].reason, 'offline'); assert.equal(got.errors[0].heard, false); assert.match(got.errors[0].message, /Run VoiceStudio first/);
 }
 { // Refused while starting up (close code 1008): "starting".

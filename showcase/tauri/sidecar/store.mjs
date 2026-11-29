@@ -117,6 +117,18 @@ export function forDisk(messages) {
     });
 }
 
+const OMITTED_IMAGE = '[An image was attached in this conversation, but this model cannot view it. Do not infer its contents; ask the user to choose a vision-capable model if visual details are needed.]';
+const stripUnavailableImages = (content) => Array.isArray(content)
+  ? content.map((p) => p?.type === 'image' ? { type: 'text', text: OMITTED_IMAGE }
+    : p?.type === 'text' && p.text === SHOT ? { ...p, text: OMITTED_IMAGE } : p) : content;
+/** History sent to a text-only model: keep the conversation but never pass image bytes it cannot process. */
+export function forTextOnlyModel(messages) {
+  return messages.map((m) => {
+    if (m.role === 'tool' && Array.isArray(m.content)) return { ...m, content: m.content.map((r) => ({ ...r, content: stripUnavailableImages(r.content) })) };
+    return { ...m, content: stripUnavailableImages(m.content) };
+  });
+}
+
 /** History carried to another provider: drop reasoning blocks (signed for the old one). */
 export function forProvider(messages, from, to) {
   if (!from || from === to) return messages;

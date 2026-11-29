@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { LOCAL_API_KEY_PLACEHOLDER, getAuthStorageKeys, getModel, getModelsForProvider } from '@kenkaiiii/gg-core';
 import {
-  LMSTUDIO, MAX_SERVERS, MIN_CONTEXT, OLLAMA, OLLAMA_KEY, connectLocal, contextNote, downNote, forgetLocal, localModels, newServer, noModelsNote,
-  serverFor, serverList, serverUrl, syncLocal,
+  IMAGE_INPUT_TOOLS, LMSTUDIO, MAX_SERVERS, MIN_CONTEXT, OLLAMA, OLLAMA_KEY, connectLocal, contextNote, downNote, forgetLocal,
+  localModels, modelCapabilityNote, newServer, noModelsNote, serverFor, serverList, serverUrl, syncLocal, toolsForModel,
 } from '../local.mjs';
 
 const model = (rawId, o = {}) => ({ rawId, endpointId: 'ollama', contextWindow: 4096, contextWindowKnown: false, supportsTools: true, supportsImages: true, supportsThinking: true, ...o });
@@ -15,12 +15,20 @@ const probe = { endpoint: OLLAMA, reachable: true, models: [
 ] };
 
 const found = localModels([probe, { endpoint: { ...OLLAMA, id: 'other' }, reachable: false, models: [model('x')] }]);
-assert.deepEqual(found.map((m) => m.id), ['local/ollama/qwen3.5:4b', 'local/ollama/gemma4:12b'], 'only models that see images and use tools, from servers that answered');
+assert.deepEqual(found.map((m) => m.id), ['local/ollama/qwen3.5:4b', 'local/ollama/llama3:8b', 'local/ollama/gemma4:12b'], 'tool-capable models from reachable servers, including text-only ones');
 for (const m of found) {
   assert.equal(m.provider, 'local');
   assert.deepEqual(m.authStorageKeys, ['local:ollama']);
-  assert.equal(m.supportsImages, true);
 }
+assert.deepEqual(found.map((m) => m.supportsImages), [true, false, true], 'image support is a separate capability');
+const toolList = ['take_screenshot', 'see_photo', 'read_window', 'act_in_app', 'draw', 'run_command'].map((name) => ({ name }));
+assert.deepEqual([...IMAGE_INPUT_TOOLS].sort(), ['see_photo', 'take_screenshot']);
+assert.deepEqual(toolsForModel(toolList, { provider: 'local', model: found[1] }).map((t) => t.name), ['read_window', 'act_in_app', 'draw', 'run_command'], 'text-only locals keep text tools but not image input tools');
+assert.equal(toolsForModel(toolList, { provider: 'local', model: found[0] }), toolList, 'vision locals keep the complete tool list');
+assert.equal(toolsForModel(toolList, { provider: 'anthropic', model: found[1] }), toolList, 'local image filtering does not alter cloud routes');
+assert.match(modelCapabilityNote({ provider: 'local', model: found[1] }), /supports tool calling.*text-only.*cannot receive or interpret images.*take_screenshot.*read_window.*vision-capable model/i);
+assert.equal(modelCapabilityNote({ provider: 'local', model: found[0] }), '', 'vision locals need no warning');
+assert.equal(modelCapabilityNote({ provider: 'local', model: found[1], lite: true }), '', 'Lite mode already explains its smaller tool set');
 assert.equal(OLLAMA_KEY, 'local:ollama');
 assert.equal(OLLAMA.baseUrl, 'http://127.0.0.1:11434/v1');
 
@@ -41,11 +49,11 @@ const up = await connectLocal(auth, OLLAMA, { save: true, windows: measured, pro
 assert.equal(up.ok, true);
 assert.equal(up.all, 4);
 assert.deepEqual(saved, [['ollama', 'http://127.0.0.1:11434/v1']]);
-assert.deepEqual(getModelsForProvider('local').map((m) => m.id), ['local/ollama/qwen3.5:4b', 'local/ollama/gemma4:12b']);
+assert.deepEqual(getModelsForProvider('local').map((m) => m.id), ['local/ollama/qwen3.5:4b', 'local/ollama/llama3:8b', 'local/ollama/gemma4:12b']);
 assert.equal(getModel('local/ollama/qwen3.5:4b').contextWindow, 32768);
 assert.deepEqual(getAuthStorageKeys('local', 'local/ollama/qwen3.5:4b'), ['local:ollama'], 'the model runs on the saved Ollama credential');
 await connectLocal(auth, OLLAMA, { probe: async () => ({ ...probe, models: probe.models.slice(1) }) });
-assert.deepEqual(getModelsForProvider('local').map((m) => m.id), ['local/ollama/gemma4:12b'], 'a removed model leaves the menu');
+assert.deepEqual(getModelsForProvider('local').map((m) => m.id), ['local/ollama/llama3:8b', 'local/ollama/gemma4:12b'], 'a removed model leaves the menu, while a text-only model stays usable');
 assert.equal(saved.length, 1, 'a rescan saves nothing');
 
 // Too small a window gets a plain warning with the fix.
@@ -128,10 +136,10 @@ forgetLocal('ollama');
 assert.deepEqual(getModelsForProvider('local'), []);
 
 // What each server's row says.
-assert.match(noModelsNote(OLLAMA, 3), /ollama pull qwen3-vl:8b/);
-assert.match(noModelsNote(LMSTUDIO, 2), /None of the models in LM Studio can see images/);
+assert.match(noModelsNote(OLLAMA, 3), /support tool calling.*ollama pull qwen3-vl:8b/);
+assert.match(noModelsNote(LMSTUDIO, 2), /None of the models in LM Studio support tool calling/);
 assert.match(noModelsNote(LMSTUDIO, 0), /no models yet/);
-assert.match(noModelsNote(gpu, 2), /GPU box.*Its models can see images/);
+assert.match(noModelsNote(gpu, 2), /GPU box.*didn't report tool calling.*Image support is optional/);
 for (const x of [OLLAMA, LMSTUDIO, gpu]) for (const n of [0, 2]) assert.ok(noModelsNote(x, n, true).length <= 50, "a row's note fits on one line");
 assert.match(downNote(gpu, 'Not running at http://10.0.0.5:8000/v1'), /GPU box isn't running at http:\/\/10\.0\.0\.5:8000\/v1/);
 assert.equal(downNote(LMSTUDIO, 'Not running'), "LM Studio isn't running.");

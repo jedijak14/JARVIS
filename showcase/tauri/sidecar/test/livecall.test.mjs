@@ -370,7 +370,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   const menuBranch = src.slice(src.indexOf('function switchVoiceMode(mode)'), src.indexOf('function switchVoiceMode(mode)') + 400);
   assert.match(menuBranch, /localCall\.hangUp\('switch'\); geminiCall\.hangUp\('switch'\)[^]*saveConfig\(\)/, 'hangs up before saving the new mode');
   assert.match(menuBranch, /voiceConfig\(\)/);
-  assert.match(src, /m\.type === 'system_sleep'\) \{ localCall\.hangUp\('sleep'\); geminiCall\.hangUp\('sleep'\); \}/);
+  assert.match(src, /m\.type === 'system_sleep'\) \{ setRelayUnlocked\(false\)\.catch\(\(\) => \{\}\); if \(activeRemoteTask\) controller\?\.abort\(\); localCall\.hangUp\('sleep'\); geminiCall\.hangUp\('sleep'\); \}/);
   assert.match(src, /localCall\.hangUp\('quit'\); geminiCall\.hangUp\('quit'\)/);
   assert.match(src, /type: 'voice_config',[^\n]*live: voiceModeOf\(config\) === 'live'/);
   assert.match(src, /m\.type === 'live_toggle'\) \{ const c = callKind\(\); if \(voiceModeOf\(config\) === 'live'\)/, 'a tap only calls in Live mode');

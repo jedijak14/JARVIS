@@ -21,7 +21,7 @@ s.lastActiveAt = Date.now() - 3 * 864e5;
 // screenshots never reach disk
 const msgs = [
   { role: 'system', content: 'sys' },
-  { role: 'user', content: 'look' },
+  { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image', mediaType: 'image/png', data: 'C'.repeat(64) }] },
   { role: 'assistant', content: [{ type: 'tool_call', id: 't1', name: 'take_screenshot', args: {} }] },
   { role: 'tool', content: [{ type: 'tool_result', toolCallId: 't1', content: [{ type: 'text', text: 'Screenshot' }, { type: 'image', mediaType: 'image/jpeg', data: 'A'.repeat(50000) }] }] },
   { role: 'assistant', content: 'I see Brave.' },
@@ -29,6 +29,17 @@ const msgs = [
 const disk = S.forDisk(msgs);
 assert.equal(disk.some((m) => m.role === 'system'), false, 'system not saved');
 assert.equal(JSON.stringify(disk).includes('AAAA'), false, 'image bytes not saved');
+
+// A text-only model gets neither image bytes nor a saved-history marker claiming it saw an image.
+const textOnly = S.forTextOnlyModel(msgs);
+assert.equal(textOnly[1].content[0].text, 'look');
+assert.equal(textOnly[1].content[1].type, 'text', 'user images become an explicit text marker');
+assert.equal(textOnly[3].content[0].content[1].type, 'text', 'tool-result images become an explicit text marker');
+assert.doesNotMatch(JSON.stringify(textOnly), /[AC]{20}/, 'user and tool image bytes are withheld');
+assert.match(JSON.stringify(textOnly), /cannot view it/);
+const textOnlyDisk = S.forTextOnlyModel(disk);
+assert.doesNotMatch(JSON.stringify(textOnlyDisk), /you did see it/);
+assert.match(JSON.stringify(textOnlyDisk), /cannot view it/, 'saved screenshot markers do not claim visual access');
 
 // atomic save + resume
 s.messages = disk;

@@ -27,6 +27,7 @@ You'll get an acknowledgement within 7 days. Once a fix ships, the advisory will
 - the Tauri shell and its commands
 - the macOS helpers (voice and hands)
 - memory, settings and session files in `~/Jarvis/Data/`
+- the optional Vercel Relay APIs: pairing, cookie/device authentication, Redis queues, chat and artifact access
 
 ## Out of scope
 

@@ -17,9 +17,19 @@ export const MIN_CONTEXT = 32_768;
 // The window gg-core gives a model of this size (room for the prompt on small windows).
 export const withWindow = (info, contextWindow) => ({ ...info, contextWindow, maxOutputTokens: Math.max(512, Math.min(4096, Math.floor(contextWindow / 4))) });
 
-/** Models Jarvis can run: it reads screenshots and drives tools, so both are needed. `windows`: measured contexts by id. */
+/** Screenshots and external photos are the only tools whose results contain image data. */
+export const IMAGE_INPUT_TOOLS = new Set(['take_screenshot', 'see_photo']);
+/** Vision capability gates only the tools that return images; every other tool stays available. */
+export const toolsForModel = (tools, { provider, model } = {}) => provider !== 'local' || model?.supportsImages === true
+  ? tools : tools.filter((tool) => !IMAGE_INPUT_TOOLS.has(tool.name));
+/** Tell a text-only local model how to use the available screen tools honestly. */
+export const modelCapabilityNote = ({ provider, model, lite = false } = {}) => provider === 'local' && model && model.supportsImages !== true && !lite
+  ? '\nThis local model supports tool calling but is text-only: it can use Jarvis’s other tools, but cannot receive or interpret images, including screenshots and photos. Do not call take_screenshot or see_photo. Use read_window or act_in_app for text that accessibility can read. If a request depends on visual details, say this model needs vision and direct the user to choose a vision-capable model in Model settings; never pretend to see an image.'
+  : '';
+
+/** Models Jarvis can run: tool calling is required; image understanding is optional. `windows`: measured contexts by id. */
 export const localModels = (probes, windows = new Map()) => probes.filter((p) => p.reachable).flatMap((p) => p.models
-  .filter((m) => m.supportsImages && m.supportsTools)
+  .filter((m) => m.supportsTools)
   .map((m) => { const info = toModelInfo(m, p.endpoint); return !m.contextWindowKnown && windows.has(info.id) ? withWindow(info, windows.get(info.id)) : info; }));
 
 const okServer = (s) => s && typeof s === 'object' && typeof s.id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(s.id)
@@ -96,14 +106,14 @@ export async function syncLocal(auth, servers, { windows, probe } = {}) {
   return new Map(on.map((s, i) => [s.id, results[i]]));
 }
 
-/** What to say when a server is connected but none of its models can be used. `short`: one line, for its row. */
+/** What to say when a server is connected but none of its models can use tools. `short`: one line, for its row. */
 export function noModelsNote(server, all, short = false) {
-  if (short) return server.id === 'ollama' ? 'None can see images. Try: ollama pull qwen3-vl:8b'
-    : server.id === 'lmstudio' ? 'None can see images. Get Qwen3-VL 8B in LM Studio.'
-    : all ? 'None marked as seeing images. Re-add to change.' : 'No models served.';
-  if (server.id === 'ollama') return "None of Ollama's models can see images. Get one with: ollama pull qwen3-vl:8b";
-  if (server.id === 'lmstudio') return all ? 'None of the models in LM Studio can see images. Download a vision model in LM Studio (Qwen3-VL 8B is a good start).' : 'LM Studio has no models yet. Download a vision model in LM Studio (Qwen3-VL 8B is a good start).';
-  return all ? `${server.label} didn't say its models can see images. If they can, remove it and add it again with "Its models can see images" on.` : `${server.label} isn't serving any models.`;
+  if (short) return server.id === 'ollama' ? 'No tool models. Try: ollama pull qwen3-vl:8b'
+    : server.id === 'lmstudio' ? 'No tool models. Get Qwen3-VL 8B in LM Studio.'
+    : all ? 'No tool-capable models served.' : 'No models served.';
+  if (server.id === 'ollama') return all ? "None of Ollama's models support tool calling. Try: ollama pull qwen3-vl:8b" : 'Ollama has no models yet. Get one with tool calling (Qwen3-VL 8B is a good start).';
+  if (server.id === 'lmstudio') return all ? 'None of the models in LM Studio support tool calling. Download a tool-capable model in LM Studio (Qwen3-VL 8B is a good start).' : 'LM Studio has no models yet. Download a model that supports tool calling (Qwen3-VL 8B is a good start).';
+  return all ? `${server.label} didn't report tool calling for its models. Pick a tool-capable model, then reconnect. Image support is optional.` : `${server.label} isn't serving any models.`;
 }
 
 /** Why a server that's connected isn't answering, in plain words. */

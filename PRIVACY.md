@@ -1,15 +1,15 @@
 # Privacy
 
-Effective date: 10 November 2026
+Effective date: 28 November 2026
 
 Jarvis is an open-source desktop app, a modified version of Roamies by Ken Kai. This page says, in plain words, what
 data Jarvis handles and where it goes.
 
 ## The short version
 
-- The developer runs no servers and collects nothing from you.
-- There is no analytics or telemetry.
-- Data leaves your computer only to services you choose to use, listed below.
+- The desktop developer runs no servers and collects nothing from you. There is no analytics or telemetry.
+- The desktop sends data only to services you choose to use, listed below.
+- **Secure Jarvis Relay is optional and self-hosted.** There is no Jarvis-operated Vercel deployment. If you deploy Relay, its conversations, artifacts, tasks and pairing records are handled by your own Vercel project and Upstash database.
 
 ## What leaves your computer, and where it goes
 
@@ -45,6 +45,18 @@ to them on its own.
 
 Each provider's own privacy policy applies to what is sent to it.
 
+### Optional Secure Jarvis Relay
+
+When you deploy and pair the Relay in [`cloud/`](cloud/README.md), the cloud service receives and stores:
+
+- Web chat messages, replies, conversation history, and artifact source you ask it to create. Web chat is sent from Vercel to the NVIDIA NIM endpoint configured for that deployment; its key stays in Vercel Environment Variables.
+- Prompts you submit as desktop tasks, task status, and the desktop's resulting text. These wait in your own Upstash Redis database while Jarvis is offline or locked. Jarvis downloads them only while the desktop app is open and you explicitly unlock Relay.
+- A one-time pairing code and a hash of the paired desktop credential. The actual desktop credential is saved in the computer's protected OS secret store; your AI/provider keys are not sent to Relay.
+
+Conversations, artifacts, tasks and browser sessions expire after 30 days by default. Unused pairing codes expire after 10 minutes; device credentials expire after one year or earlier when unpaired. Removing a desktop cancels queued cloud tasks and marks in-flight task records failed; a task already delivered to the desktop may continue locally until its run finishes or you stop it there. To erase Relay data sooner, delete the relevant Upstash keys or remove the database/project from your own Vercel/Upstash accounts. Vercel, Upstash and NVIDIA's own privacy terms apply to data processed by those services.
+
+Jarvis starts locked after each app restart; in the official desktop, the in-memory lock gates polling. The cloud authenticates the paired device bearer credential but cannot independently attest the desktop UI's lock state, so anyone who obtains that credential can poll as the desktop. Keep it in the OS secret store and unpair if exposed. While a task is executing, local action permissions, confirmation prompts and fixed safety blocks still apply. This Relay implementation is not operated by the Jarvis developer and is not deployed by this repository.
+
 ## Speech, microphone and screen
 
 - **macOS:** speech is turned into text on your Mac by Apple's on-device recognizer. On Macs where on-device
@@ -72,12 +84,13 @@ and stays on your computer:
 
 | File or folder           | What's in it                                                                        |
 | ------------------------ | ----------------------------------------------------------------------------------- |
-| `Data/settings.json`     | your settings                                                                       |
+| `Data/settings.json`     | your settings, including the Relay URL and paired status (not the Relay credential) |
 | `Data/memory.json`       | facts Jarvis learned and your commitments                                          |
 | `Data/sessions/`         | conversations (the newest 60 are kept)                                              |
 | `Data/logs/`             | activity logs: tool names, timings, errors and short snippets of tool results (such as a line of window or page text); text you type into apps or files is reduced to its length; kept 7 days. The app's own logs (`sidekick.log`, `sidekick-voice.log`, `sidekick-guide.log`) are here too |
 | `Data/usage.jsonl`       | token counts and timings only, never content                                       |
 | `Data/jobs.json`         | your scheduled jobs (never synced to another computer)                             |
+| `Data/relay-tasks.json`  | private receipts/results for recent remote tasks, to avoid repeating one after a restart |
 | `Data/mcp.json`          | your connections; their keys and tokens are kept with your other keys, not here   |
 | `Data/models/`           | the speech model, on Linux (on Windows it's in `%LOCALAPPDATA%\Jarvis\models`)    |
 | `Skills/`                | the skills Jarvis learned or you installed, one folder each with its `SKILL.md`   |
@@ -95,8 +108,7 @@ permission states, and your settings. Keys, tokens, email addresses, names, your
 first. Nothing is uploaded: it stays on your computer unless you choose to send it (for example by attaching it to a
 GitHub issue).
 
-Your Fish Audio key, your Gemini voice key and the keys for your connections are kept in the macOS Keychain, encrypted with DPAPI on Windows, or in your desktop's keyring
-(through the Secret Service) on Linux.
+Your Fish Audio key, Gemini voice key, connection keys and paired Relay device credential are kept in the macOS Keychain, encrypted with DPAPI on Windows, or in your desktop's keyring (through the Secret Service) on Linux.
 
 You can see what Jarvis remembers on the panel's **Memory** page, and remove it with **Forget** or
 **Forget Everything**. Learned skills, connections and scheduled jobs are on the **Abilities** page, under its
