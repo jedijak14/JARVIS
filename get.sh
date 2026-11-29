@@ -161,8 +161,20 @@ main() {
 
   say "Jarvis installer"
   say "-> downloading $url"
-  curl -fL --progress-bar "$url" -o "$tmp/$name" \
-    || die "download failed: $url. Check your internet connection, or that the release exists." 1
+  # -w writes curl's own HTTP status after the body, so a repo with no release yet (404) is answered with the source
+  # steps rather than a bare "download failed".
+  code="$(curl -fL --progress-bar "$url" -o "$tmp/$name" -w '%{http_code}' 2>/dev/null)" || true
+  if [ "${code:-000}" = 404 ]; then
+    say ""
+    say "No published Jarvis release in $repo yet, so there is nothing to download. Build it from source instead:"
+    say ""
+    say "  git clone https://github.com/$repo.git && cd JARVIS/showcase/tauri"
+    say "  (cd sidecar && npm ci) && ./build.sh"
+    say ""
+    say "Rust, Node.js 22+ and the Tauri prerequisites are needed once: https://v2.tauri.app/start/prerequisites/"
+    exit 0
+  fi
+  [ -s "$tmp/$name" ] || die "download failed: $url. Check your internet connection, or that the release exists." 1
 
   if [ "$os" = Darwin ]; then install_macos "$tmp/$name" "$tmp" "$open"
   else install_linux "$tmp/$name" "$open"

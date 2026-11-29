@@ -31,8 +31,11 @@ curl -fsSL https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.sh | bash
 Windows (PowerShell):
 
 ```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
+irm https://raw.githubusercontent.com/jedijak14/JARVIS/main/get.ps1 | iex
 ```
+
+All three installers download the newest published release. If this repo has none yet, the one-liner says so and
+prints the build-from-source steps instead of failing on a 404.
 
 Build from source instead:
 
