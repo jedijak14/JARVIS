@@ -192,10 +192,12 @@ queued for a paired desktop. **No Vercel project or live deployment exists yet.*
 Vercel/Upstash accounts and an NVIDIA NIM key configured in Vercel settings; the cloud model key is not stored in
 Jarvis or pasted into chat. The desktop's own provider keys stay in its local protected secret store.
 
-Pairing uses a one-time code. A computer starts Relay locked, and remote tasks only run while Jarvis is open and you
-explicitly unlock Relay. If the computer is offline or Relay is locked, prompts wait in the cloud queue. Risky remote
-actions go through the desktop's existing permissions and local confirmation/safety gates; they do not run while the
-computer is powered off.
+Pairing uses a one-time code and separate desktop task and lock-attestation credentials. A computer starts Relay locked,
+and remote tasks require both the in-app Relay switch to be unlocked and a native OS session check reporting unlocked
+and awake. The cloud requires a fresh short-lived unlock lease; locked, stale, or unknown session state fails closed.
+Prompts wait in the cloud queue while the computer is offline or locked. This app-reported signal is not hardware-backed
+and does not prove application integrity or resist a fully compromised desktop. Risky remote actions still go through
+the desktop's existing permissions and local confirmation/safety gates.
 
 ## Settings
 

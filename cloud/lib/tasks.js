@@ -2,6 +2,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { getJson, key, redis, setJson } from './redis.js';
 
 export const TASK_TTL = 60 * 60 * 24 * 30;
+export const PRESENCE_LEASE_MS = 20_000;
+const PRESENCE_TTL_SECONDS = 20;
 const LEASE_MS = 2 * 60 * 1000;
 const MAX_ATTEMPTS = 8;
 const validLeaseToken = (a, b) => {
@@ -36,8 +38,25 @@ for id, _ in pairs(seen) do
     end
   end
 end
-redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[5])
 redis.call('SREM', KEYS[4], ARGV[2])
+return 1
+`;
+
+const SET_DEVICE_PRESENCE = `
+-- jarvis-relay:device-presence:v1
+if not redis.call('EXISTS', KEYS[2]) then return 0 end
+local version = tonumber(ARGV[2])
+local raw = redis.call('GET', KEYS[1])
+if raw then
+  local old = cjson.decode(raw)
+  local oldVersion = tonumber(old.version) or 0
+  if version < oldVersion then return -1 end
+  if version == oldVersion and old.state ~= ARGV[1] then return -1 end
+end
+local now = tonumber(ARGV[3])
+local presence = cjson.encode({ state = ARGV[1], version = version, updatedAt = now })
+redis.call('SET', KEYS[1], presence, 'EX', tonumber(ARGV[4]))
 return 1
 `;
 
@@ -48,6 +67,13 @@ local maxTasks = tonumber(ARGV[3])
 local ttl = tonumber(ARGV[4])
 local deviceId = ARGV[5]
 if not redis.call('EXISTS', KEYS[3]) then return cjson.encode({ revoked = true, tasks = {} }) end
+local presenceRaw = redis.call('GET', KEYS[4])
+if not presenceRaw then return cjson.encode({ revoked = false, locked = true, tasks = {} }) end
+local presence = cjson.decode(presenceRaw)
+local updatedAt = tonumber(presence.updatedAt) or 0
+if presence.state ~= 'unlocked' or updatedAt + tonumber(ARGV[8]) <= now or updatedAt > now + 5000 then
+  return cjson.encode({ revoked = false, locked = true, tasks = {} })
+end
 local expired = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now, 'LIMIT', 0, 20)
 for _, id in ipairs(expired) do
   redis.call('ZREM', KEYS[2], id)
@@ -83,7 +109,7 @@ for i = 1, maxTasks do
       task.attempts = (tonumber(task.attempts) or 0) + 1
       task.updatedAt = now
       task.leaseUntil = now + leaseMs
-      task.leaseToken = ARGV[7 + i]
+      task.leaseToken = ARGV[8 + i]
       redis.call('SET', ARGV[6] .. id, cjson.encode(task), 'EX', ttl)
       redis.call('ZADD', KEYS[2], task.leaseUntil, id)
       table.insert(tasks, cjson.encode(task))
@@ -105,13 +131,22 @@ export async function enqueueTask({ id, ownerId, deviceId, prompt }) {
 export async function claimTasks(deviceId, leaseTokens) {
   const inflight = key('task-inflight', deviceId);
   const raw = await redis(
-    'EVAL', CLAIM_TASKS, 3,
-    key('task-queue', deviceId), inflight, key('device', deviceId),
-    Date.now(), LEASE_MS, leaseTokens.length, TASK_TTL, deviceId, key('task', ''), MAX_ATTEMPTS, ...leaseTokens,
+    'EVAL', CLAIM_TASKS, 4,
+    key('task-queue', deviceId), inflight, key('device', deviceId), key('device-presence', deviceId),
+    Date.now(), LEASE_MS, leaseTokens.length, TASK_TTL, deviceId, key('task', ''), MAX_ATTEMPTS, PRESENCE_LEASE_MS, ...leaseTokens,
   );
   let payload;
   try { payload = JSON.parse(raw); } catch { payload = { revoked: false, tasks: [] }; }
   return { ...payload, tasks: (payload.tasks ?? []).map((value) => { try { return JSON.parse(value); } catch { return null; } }).filter(Boolean) };
+}
+
+export async function updateDevicePresence(deviceId, { state, version }) {
+  const result = await redis(
+    'EVAL', SET_DEVICE_PRESENCE, 2,
+    key('device-presence', deviceId), key('device', deviceId),
+    state, version, Date.now(), PRESENCE_TTL_SECONDS,
+  );
+  return Number(result);
 }
 
 export async function taskForDevice(id, deviceId) {
@@ -144,8 +179,8 @@ export async function finishTask(task, { token, status, result = '', error = '' 
 
 export async function revokeDevice(ownerId, deviceId) {
   const result = await redis(
-    'EVAL', REVOKE_DEVICE, 4,
-    key('device', deviceId), key('task-queue', deviceId), key('task-inflight', deviceId), key('owner-devices', ownerId),
+    'EVAL', REVOKE_DEVICE, 5,
+    key('device', deviceId), key('task-queue', deviceId), key('task-inflight', deviceId), key('owner-devices', ownerId), key('device-presence', deviceId),
     ownerId, deviceId, key('task', ''), TASK_TTL, Date.now(),
   );
   return Number(result) === 1;

@@ -14,23 +14,32 @@ export function normalizeRelayUrl(value) {
 }
 
 export function newDeviceCredentials() {
-  return { deviceId: randomBytes(16).toString('hex'), deviceToken: randomBytes(32).toString('base64url') };
+  return {
+    deviceId: randomBytes(16).toString('hex'),
+    deviceToken: randomBytes(32).toString('base64url'),
+    attestationToken: randomBytes(32).toString('base64url'),
+    presenceVersion: 0,
+  };
 }
 
 /** Remote work never inherits the user's local "skip Allow" preference. */
 export const shouldSkipAllow = ({ remote = false, allowActions = false, skipAllow = false } = {}) => !remote && !!allowActions && !!skipAllow;
 
-/** The official desktop polls only after pairing and explicit in-memory unlock. */
-export const canPollRelay = ({ paired = false, unlocked = false, polling = false } = {}) => !!paired && !!unlocked && !polling;
+/** Polls require pairing, explicit unlock, a verified unlocked OS session, and no overlapping poll. */
+export const canPollRelay = ({ paired = false, unlocked = false, sessionLocked = true, polling = false } = {}) => !!paired && !!unlocked && !sessionLocked && !polling;
 
 export function createRelayClient(baseUrl, fetchImpl = globalThis.fetch) {
   const origin = normalizeRelayUrl(baseUrl);
-  async function call(path, { method = 'GET', body, device } = {}) {
+  async function call(path, { method = 'GET', body, device, attest = false } = {}) {
     const headers = {};
     if (body != null) headers['content-type'] = 'application/json';
     if (device) {
       headers.authorization = `Bearer ${device.deviceToken}`;
       headers['x-jarvis-device-id'] = device.deviceId;
+    }
+    if (attest) {
+      if (!device?.attestationToken) throw new RelayError('This desktop needs a fresh pairing to verify its lock state.');
+      headers['x-jarvis-device-attestation'] = device.attestationToken;
     }
     let response;
     try {
@@ -50,7 +59,8 @@ export function createRelayClient(baseUrl, fetchImpl = globalThis.fetch) {
     origin,
     startPair: (body) => call('pair/start', { method: 'POST', body }),
     pairStatus: ({ id, pollToken }) => call('pair/status', { method: 'POST', body: { id, pollToken } }),
-    poll: (device) => call('device/poll', { method: 'POST', body: {}, device }),
+    poll: (device) => call('device/poll', { method: 'POST', body: {}, device, attest: true }),
+    presence: (device, state) => call('device/presence', { method: 'POST', body: state, device, attest: true }),
     heartbeat: (device, task) => call('device/heartbeat', { method: 'POST', body: task, device }),
     ack: (device, task) => call('device/ack', { method: 'POST', body: task, device }),
     unpair: (device) => call('device/unpair', { method: 'POST', body: {}, device }),

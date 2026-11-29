@@ -7,15 +7,18 @@ assert.equal(shouldSkipAllow({ allowActions: true, skipAllow: true }), true, 'lo
 assert.equal(shouldSkipAllow({ remote: true, allowActions: true, skipAllow: true }), false, 'remote actions always retain local confirmation prompts');
 assert.equal(shouldSkipAllow({ remote: true, allowActions: false, skipAllow: true }), false, 'the local action permission remains authoritative');
 assert.equal(canPollRelay(), false, 'Relay starts locked and unpaired');
-assert.equal(canPollRelay({ paired: true }), false, 'a paired desktop still needs explicit unlock');
-assert.equal(canPollRelay({ paired: true, unlocked: true, polling: true }), false, 'a second poll cannot overlap');
-assert.equal(canPollRelay({ paired: true, unlocked: true }), true, 'only a paired, unlocked desktop polls');
+assert.equal(canPollRelay({ paired: true }), false, 'a paired desktop still needs explicit unlock and OS verification');
+assert.equal(canPollRelay({ paired: true, unlocked: true, sessionLocked: true }), false, 'a locked OS session cannot poll');
+assert.equal(canPollRelay({ paired: true, unlocked: true, sessionLocked: false, polling: true }), false, 'a second poll cannot overlap');
+assert.equal(canPollRelay({ paired: true, unlocked: true, sessionLocked: false }), true, 'only a paired, unlocked, OS-verified desktop polls');
 for (const url of ['http://relay.example.test', 'https://user:pass@relay.example.test', 'https://relay.example.test/path', 'https://relay.example.test/?key=x']) {
   assert.throws(() => normalizeRelayUrl(url), RelayError);
 }
 const credentials = newDeviceCredentials();
 assert.match(credentials.deviceId, /^[a-f0-9]{32}$/);
 assert.match(credentials.deviceToken, /^[A-Za-z0-9_-]{43}$/);
+assert.match(credentials.attestationToken, /^[A-Za-z0-9_-]{43}$/);
+assert.equal(credentials.presenceVersion, 0);
 let request;
 const client = createRelayClient('https://relay.example.test', async (url, options) => {
   request = { url, options };
@@ -25,7 +28,15 @@ await client.poll(credentials);
 assert.equal(request.url, 'https://relay.example.test/api/device/poll');
 assert.equal(request.options.headers.authorization, `Bearer ${credentials.deviceToken}`);
 assert.equal(request.options.headers['x-jarvis-device-id'], credentials.deviceId);
+assert.equal(request.options.headers['x-jarvis-device-attestation'], credentials.attestationToken);
 assert.equal(request.options.headers['content-type'], 'application/json');
+await client.presence(credentials, { state: 'unlocked', version: 1 });
+assert.equal(request.url, 'https://relay.example.test/api/device/presence');
+assert.equal(request.options.headers['x-jarvis-device-attestation'], credentials.attestationToken);
+assert.equal(request.options.body, JSON.stringify({ state: 'unlocked', version: 1 }));
+await client.heartbeat(credentials, { id: 'b'.repeat(32), leaseToken: 'lease' });
+assert.equal(request.url, 'https://relay.example.test/api/device/heartbeat');
+assert.equal(request.options.headers['x-jarvis-device-attestation'], undefined, 'the lock credential is sent only to presence and poll');
 await client.pairStatus({ id: 'a'.repeat(32), pollToken: 'secret-poll-token' });
 assert.equal(request.url, 'https://relay.example.test/api/pair/status');
 assert.equal(request.options.method, 'POST');

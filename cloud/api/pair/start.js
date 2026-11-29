@@ -17,15 +17,15 @@ export default async function handler(req, res) {
   try {
     if (await rateLimit(`pair-start:${ip(req)}`, 10, 60) > 10) return fail(res, 429, 'Too many pairing attempts. Try again in a minute.');
     const body = readBody(req, 4096);
-    const { deviceId, deviceToken } = body;
+    const { deviceId, deviceToken, attestationToken } = body;
     const deviceName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 64) : 'Jarvis desktop';
-    if (!validDeviceId(deviceId) || !validDeviceToken(deviceToken)) return fail(res, 400, 'The desktop pairing request is invalid.');
+    if (!validDeviceId(deviceId) || !validDeviceToken(deviceToken) || !validDeviceToken(attestationToken)) return fail(res, 400, 'The desktop pairing request is invalid.');
     const id = randomBytes(16).toString('hex');
     const pollToken = randomBytes(32).toString('base64url');
     let value;
     for (let i = 0; i < 3; i++) {
       value = code();
-      if (await startPairing({ code: value, id, pollToken, deviceId, deviceToken, deviceName })) break;
+      if (await startPairing({ code: value, id, pollToken, deviceId, deviceToken, attestationToken, deviceName })) break;
       value = null;
     }
     if (!value) return fail(res, 503, 'Could not create a pairing code. Try again.');

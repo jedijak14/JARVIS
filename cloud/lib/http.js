@@ -100,13 +100,20 @@ function constantEqual(a, b) {
   const left = Buffer.from(String(a ?? '')), right = Buffer.from(String(b ?? ''));
   return left.length === right.length && timingSafeEqual(left, right);
 }
-export async function requireDevice(req, res) {
+export async function requireDevice(req, res, { attestation = false } = {}) {
   const id = String(req.headers['x-jarvis-device-id'] ?? '').slice(0, 80);
   const auth = String(req.headers.authorization ?? '');
   const token = /^Bearer ([A-Za-z0-9_-]{30,100})$/.exec(auth)?.[1];
   if (!id || !token) { fail(res, 401, 'This desktop is not paired.'); return null; }
   const device = await getJson(key('device', id));
   if (!device || !constantEqual(device.tokenHash, await sha256(token))) { fail(res, 401, 'This desktop pairing has expired. Pair it again.'); return null; }
+  if (attestation) {
+    if (!device.attestationTokenHash) { fail(res, 428, 'This pairing needs to be refreshed before desktop lock checks can be used.'); return null; }
+    const proof = String(req.headers['x-jarvis-device-attestation'] ?? '');
+    if (!/^[A-Za-z0-9_-]{40,60}$/.test(proof) || !constantEqual(device.attestationTokenHash, await sha256(proof))) {
+      fail(res, 401, 'Desktop lock attestation was rejected. Pair this computer again.'); return null;
+    }
+  }
   return { id, device, token };
 }
 export function newPairCode() {

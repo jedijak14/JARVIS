@@ -160,7 +160,7 @@ const DEFAULTS = {
   kokoroVoice: null, // the Kokoro voice picked (kokoro.mjs VOICES); null is af_heart
   kokoroSpeed: 1, espeakSpeed: 165, espeakPitch: 48, // how fast the local voices talk
   gateways: [], // endpoints added with an API key, each its own provider (gateways.mjs): NVIDIA NIM, Groq, any server
-  relayUrl: '', relayPaired: false, // cloud Relay origin and whether its device token is in the OS secret store
+  relayUrl: '', relayPaired: false, // Relay origin and whether its bearer plus separate lock-attestation credential are in the OS secret store
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
@@ -280,12 +280,15 @@ async function voiceKey(id) {
 const secrets = createSecrets({ hands: process.env.JARVIS_HANDS || '', dataDir: DATA_DIR });
 const relayJournal = createRelayJournal({ dataDir: DATA_DIR, read: (file) => readJson(file), write: (file, value) => writeJson(file, value) });
 let relayDevice = null, relayPairing = null, relayUnlocked = false, relayError = '', relayLastMessage = '';
-let relayPollTimer = null, relayPairTimer = null, relayHeartbeatTimer = null, relayPolling = false, relayCurrentTask = null;
+let relayOsLocked = true, relaySessionStatus = 'unknown', relayPresenceState = 'locked';
+let relayPollTimer = null, relayPairTimer = null, relayHeartbeatTimer = null, relayPresenceTimer = null, relayPolling = false, relayCurrentTask = null;
 let activeRemoteTask = null; // remote turns always ask before risky actions, even if Skip Allow is enabled locally
 let voiceProblemAt = 0;
+const RELAY_PRESENCE_INTERVAL_MS = 6_000;
 
 const relayPanelState = () => ({
   url: config.relayUrl || '', paired: !!config.relayPaired, unlocked: relayUnlocked,
+  sessionLocked: relayOsLocked, sessionStatus: relaySessionStatus,
   pairing: relayPairing ? { code: relayPairing.code, expiresAt: relayPairing.expiresAt } : null,
   working: !!relayCurrentTask, error: relayError, message: relayLastMessage,
 });
@@ -319,7 +322,11 @@ async function pollRelayPairing() {
   try {
     const status = await createRelayClient(pairing.baseUrl).pairStatus({ id: pairing.id, pollToken: pairing.pollToken });
     if (status.status === 'claimed' && status.deviceId === pairing.deviceId) {
-      const saved = { baseUrl: pairing.baseUrl, deviceId: pairing.deviceId, deviceToken: pairing.deviceToken, deviceName: status.deviceName || pairing.deviceName };
+      const saved = {
+        baseUrl: pairing.baseUrl, deviceId: pairing.deviceId, deviceToken: pairing.deviceToken,
+        attestationToken: pairing.attestationToken, presenceVersion: 0,
+        deviceName: status.deviceName || pairing.deviceName,
+      };
       await secrets.set('jarvis-relay-device', JSON.stringify(saved));
       relayDevice = saved; config.relayPaired = true; config.relayUrl = pairing.baseUrl; saveConfig();
       relayPairing = null; relayError = ''; relayLastMessage = 'Paired. Unlock Relay when this computer is ready to receive tasks.';
@@ -335,22 +342,52 @@ async function pollRelayPairing() {
   }
   panel(); relaySchedulePairCheck(3500);
 }
-async function readRelayDevice() {
+async function readRelayDevice({ allowLegacy = false } = {}) {
   const raw = await secrets.get('jarvis-relay-device');
   if (!raw) throw new Error('The saved Relay pairing is missing. Pair this computer again.');
   let saved;
   try { saved = JSON.parse(raw); } catch { throw new Error('The saved Relay pairing could not be read. Pair this computer again.'); }
   if (!saved || !/^[a-f0-9]{32}$/.test(saved.deviceId ?? '') || !/^[A-Za-z0-9_-]{40,60}$/.test(saved.deviceToken ?? '')) throw new Error('The saved Relay pairing is invalid. Pair this computer again.');
+  if (!allowLegacy && !/^[A-Za-z0-9_-]{40,60}$/.test(saved.attestationToken ?? '')) throw new Error('This pairing predates desktop lock checks. Forget this desktop and pair it again.');
+  saved.presenceVersion = Number.isSafeInteger(saved.presenceVersion) && saved.presenceVersion >= 0 ? saved.presenceVersion : 0;
   saved.baseUrl = normalizeRelayUrl(saved.baseUrl || config.relayUrl);
   return saved;
 }
 function scheduleRelayPoll(delay = 0) {
   clearTimeout(relayPollTimer); relayPollTimer = null;
-  if (!canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked })) return;
+  if (!canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) return;
   relayPollTimer = setTimeout(() => { relayPollTimer = null; pollRelayTasks().catch(() => {}); }, delay);
   relayPollTimer.unref?.();
 }
-function relayClient() { return createRelayClient(relayDevice?.baseUrl || config.relayUrl); }
+function relayClient(device = relayDevice) { return createRelayClient(device?.baseUrl || config.relayUrl); }
+async function publishRelayPresence(device, state) {
+  if (!device?.attestationToken) throw new Error('The desktop lock-attestation credential is missing. Pair this computer again.');
+  if (state !== relayPresenceState) {
+    device.presenceVersion = (Number.isSafeInteger(device.presenceVersion) ? device.presenceVersion : 0) + 1;
+    relayPresenceState = state;
+    await secrets.set('jarvis-relay-device', JSON.stringify(device));
+  }
+  return relayClient(device).presence(device, { state, version: device.presenceVersion });
+}
+function scheduleRelayPresence(delay = RELAY_PRESENCE_INTERVAL_MS) {
+  clearTimeout(relayPresenceTimer); relayPresenceTimer = null;
+  if (!canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) return;
+  relayPresenceTimer = setTimeout(async () => {
+    relayPresenceTimer = null;
+    const device = relayDevice;
+    try {
+      if (!canPollRelay({ paired: !!device, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) return;
+      await publishRelayPresence(device, 'unlocked');
+      relayError = '';
+    } catch (error) {
+      relayError = String(error?.message ?? 'Could not renew the desktop unlock attestation.');
+    } finally {
+      panel();
+      scheduleRelayPresence(RELAY_PRESENCE_INTERVAL_MS);
+    }
+  }, delay);
+  relayPresenceTimer.unref?.();
+}
 function startRelayHeartbeat() {
   clearInterval(relayHeartbeatTimer);
   relayHeartbeatTimer = setInterval(() => {
@@ -392,17 +429,19 @@ async function receiveRelayTask(task) {
   }
 }
 async function pollRelayTasks() {
-  if (!canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, polling: relayPolling })) return;
+  if (!canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked, polling: relayPolling })) return;
   if (busy || queued || onboarding || intro) { scheduleRelayPoll(5000); return; }
   relayPolling = true;
   try {
     const result = await relayClient().poll(relayDevice);
     relayError = '';
-    if (result.tasks?.length && relayUnlocked) await receiveRelayTask(result.tasks[0]);
+    if (result.tasks?.length && canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) await receiveRelayTask(result.tasks[0]);
     else relayLastMessage = 'Connected. No queued tasks.';
   } catch (error) {
     relayError = String(error?.message ?? 'Could not reach Jarvis Relay.');
-    if (error?.status === 401) {
+    if (error?.status === 423) {
+      await setRelayUnlocked(false, { notify: false, message: 'The desktop unlock proof expired. Relay is locked; unlock it again to resume.' });
+    } else if (error?.status === 401) {
       relayUnlocked = false; config.relayPaired = false; saveConfig();
       await secrets.delete('jarvis-relay-device').catch(() => {}); relayDevice = null;
       relayLastMessage = 'Pairing was revoked. Pair this computer again.';
@@ -412,26 +451,56 @@ async function pollRelayTasks() {
     if (relayUnlocked) scheduleRelayPoll(relayError ? 20_000 : 10_000);
   }
 }
-async function setRelayUnlocked(on) {
+async function setRelayUnlocked(on, { notify = true, message = '' } = {}) {
   if (!on) {
-    relayUnlocked = false; clearTimeout(relayPollTimer); relayPollTimer = null;
+    const device = relayDevice;
+    relayUnlocked = false;
+    clearTimeout(relayPollTimer); relayPollTimer = null;
+    clearTimeout(relayPresenceTimer); relayPresenceTimer = null;
+    if (device) {
+      try { await publishRelayPresence(device, 'locked'); }
+      catch (error) { relayError = String(error?.message ?? 'Could not notify Relay that this desktop is locked.'); }
+    }
     if (!relayCurrentTask) relayDevice = null;
-    relayLastMessage = relayCurrentTask ? 'Locked to new tasks. The current task will finish.' : 'Locked. Queued tasks will wait.';
-    panelNote(relayLastMessage); panel(); return;
+    relayLastMessage = message || (relayCurrentTask ? 'Locked to new tasks. The current task will finish.' : 'Locked. Queued tasks will wait.');
+    if (notify) panelNote(relayLastMessage);
+    panel(); return;
   }
   if (!config.relayPaired) throw new Error('Pair this computer with a Relay website first.');
+  if (relayOsLocked) throw new Error(relaySessionStatus === 'unknown' ? 'Jarvis cannot verify that the desktop session is unlocked. Relay stays locked.' : 'Unlock the computer session before unlocking Relay.');
   if (!relayDevice) relayDevice = await readRelayDevice();
+  await publishRelayPresence(relayDevice, 'unlocked');
   relayUnlocked = true; relayError = ''; relayLastMessage = 'Connected. Checking for queued tasks.';
   panelNote('Relay unlocked. Queued tasks can run here; risky actions still ask for local confirmation.');
-  panel(); scheduleRelayPoll();
+  panel(); scheduleRelayPresence(); scheduleRelayPoll();
+}
+async function handleRelaySystemState(message) {
+  const wasLocked = relayOsLocked, previousStatus = relaySessionStatus;
+  relayOsLocked = message?.available !== true || message?.locked !== false;
+  relaySessionStatus = message?.available === true ? (message?.locked === true ? 'locked' : 'unlocked') : 'unknown';
+  const changed = wasLocked !== relayOsLocked || previousStatus !== relaySessionStatus;
+  if (relayOsLocked) {
+    const why = message?.reason === 'sleep'
+      ? 'The computer slept. Relay is locked; unlock it again after signing in.'
+      : relaySessionStatus === 'unknown'
+        ? 'The desktop session lock state could not be verified. Relay stays locked.'
+        : 'The computer session is locked. Relay is locked; queued tasks will wait.';
+    if (activeRemoteTask) controller?.abort();
+    if (relayUnlocked || relayCurrentTask || relayDevice) await setRelayUnlocked(false, { notify: false, message: why });
+    else if (changed || message?.reason === 'sleep') relayLastMessage = why;
+  } else if (!relayUnlocked && changed) {
+    relayLastMessage = 'The desktop session is unlocked. Unlock Relay here to resume queued tasks.';
+  }
+  if (changed || message?.reason === 'sleep') panel();
 }
 async function forgetRelayPairing() {
   if (relayCurrentTask) throw new Error('Wait for the current Relay task to finish before unpairing.');
-  const device = relayDevice || await readRelayDevice();
-  await createRelayClient(device.baseUrl).unpair(device);
+  const device = relayDevice || await readRelayDevice({ allowLegacy: true });
+  await createRelayClient(device).unpair(device);
   await secrets.delete('jarvis-relay-device');
-  relayUnlocked = false; relayDevice = null; config.relayPaired = false; saveConfig();
+  relayUnlocked = false; relayDevice = null; relayPresenceState = 'locked'; config.relayPaired = false; saveConfig();
   clearTimeout(relayPollTimer); relayPollTimer = null;
+  clearTimeout(relayPresenceTimer); relayPresenceTimer = null;
   relayLastMessage = 'This desktop was unpaired. Queued tasks were cancelled.'; relayError = '';
   panelNote('This computer is unpaired. Queued tasks for it were cancelled.'); panel();
 }
@@ -3787,7 +3856,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'live_look') { if (voiceModeOf(config) === 'live' && !inLocalCall()) lookAtArea(callKind(), m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => say(problem('screen', e).text, 'concerned')); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }
   else if (m.type === 'live_hangup') { if (!(localCall.hangUp(m.via === 'esc' ? 'esc' : 'tap') | geminiCall.hangUp(m.via === 'esc' ? 'esc' : 'tap'))) ui({ kind: 'live', state: 'closed' }); }
   else if (m.type === 'live_pcm' && typeof m.data === 'string') geminiCall.pcm(m.data); // only a Gemini call streams a mic
-  else if (m.type === 'system_sleep') { setRelayUnlocked(false).catch(() => {}); if (activeRemoteTask) controller?.abort(); localCall.hangUp('sleep'); geminiCall.hangUp('sleep'); }
+  else if (m.type === 'system_session') { handleRelaySystemState(m).catch(() => {}); }
+  else if (m.type === 'system_sleep') { handleRelaySystemState({ locked: true, available: true, reason: 'sleep' }).catch(() => {}); localCall.hangUp('sleep'); geminiCall.hangUp('sleep'); }
   else if (m.type === 'write_tap') onWriteTap();
   else if (m.type === 'auto_listen') {
     // Still the latest reply, nothing running since, and still switched on: listen once, hands-free.

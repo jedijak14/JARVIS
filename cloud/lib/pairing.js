@@ -12,7 +12,7 @@ if redis.call('EXISTS', KEYS[3]) == 1 then return -2 end
 pair.status = 'claimed'
 pair.ownerId = ARGV[1]
 pair.claimedAt = tonumber(ARGV[2])
-local device = cjson.encode({ ownerId = ARGV[1], tokenHash = pair.deviceTokenHash, name = pair.deviceName, createdAt = tonumber(ARGV[2]), lastSeenAt = tonumber(ARGV[2]) })
+local device = cjson.encode({ ownerId = ARGV[1], tokenHash = pair.deviceTokenHash, attestationTokenHash = pair.deviceAttestationTokenHash, name = pair.deviceName, createdAt = tonumber(ARGV[2]), lastSeenAt = tonumber(ARGV[2]) })
 redis.call('SET', KEYS[3], device, 'EX', tonumber(ARGV[3]))
 redis.call('SADD', KEYS[4], pair.deviceId)
 redis.call('EXPIRE', KEYS[4], tonumber(ARGV[3]))
@@ -21,11 +21,13 @@ redis.call('DEL', KEYS[1])
 return 1
 `;
 
-export async function startPairing({ code, id, pollToken, deviceId, deviceToken, deviceName }) {
+export async function startPairing({ code, id, pollToken, deviceId, deviceToken, attestationToken, deviceName }) {
   const codeHash = await sha256(String(code).replace(/[^A-Za-z0-9]/g, '').toUpperCase());
   const pair = {
     id, status: 'pending', deviceId, deviceName,
-    deviceTokenHash: await sha256(deviceToken), pollTokenHash: await sha256(pollToken),
+    deviceTokenHash: await sha256(deviceToken),
+    deviceAttestationTokenHash: await sha256(attestationToken),
+    pollTokenHash: await sha256(pollToken),
     createdAt: Date.now(),
   };
   const result = await redis('SET', key('pair-code', codeHash), JSON.stringify({ id }), 'EX', PAIR_TTL, 'NX');

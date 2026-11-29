@@ -124,9 +124,9 @@
   // The tab picked on a page: the one kept from before when it's still offered, else the first.
   const pageTab = (page, tabs, first = tabs[0][0]) => (tabs.some(([id]) => id === ui.tabs[page]) ? ui.tabs[page] : first);
   const tabPanel = (id, on, ...kids) => el('div', { className: 'tabpanel', role: 'tabpanel', id, 'aria-labelledby': `tab-${on}` }, ...kids);
-  const toggle = (label, hint, on, onflip, k) => el('div', { className: 'setting' },
+  const toggle = (label, hint, on, onflip, k, disabled = false) => el('div', { className: 'setting' },
     el('span', { id: `lbl-${k}` }, label, hint ? el('small', { textContent: hint, className: hint.length > 52 ? 'wrap' : '' }) : null), // a long hint wraps instead of running off the row
-    el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!on), 'aria-labelledby': `lbl-${k}`, 'data-k': k, on: { click: onflip } }));
+    el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!on), 'aria-labelledby': `lbl-${k}`, 'data-k': k, disabled, on: { click: onflip } }));
   // tips: { value: text } shown in a tooltip on hover or keyboard focus, and read out as the option's description.
   const picks = (label, list, value, pick, k, tips = null) => el('div', { className: 'picks', role: 'radiogroup', 'aria-label': label },
     list.map(([v, text]) => el('button', {
@@ -1157,7 +1157,11 @@
     };
   }
   function relayGroup() {
-    const r = state.relay ?? { url: '', paired: false, unlocked: false };
+    const r = state.relay ?? { url: '', paired: false, unlocked: false, sessionStatus: 'unknown' };
+    const sessionStatus = r.sessionStatus ?? 'unknown';
+    const sessionNote = sessionStatus === 'unlocked' ? 'Desktop session verified unlocked.'
+      : sessionStatus === 'locked' ? 'Desktop session locked; Relay task delivery is paused.'
+        : 'Desktop session lock state unavailable; Relay stays locked.';
     if (document.activeElement?.id !== 'relay-url') ui.relayUrl = r.url || '';
     const url = el('input', { id: 'relay-url', className: 'relay-url', value: ui.relayUrl ?? r.url ?? '', type: 'url', placeholder: 'https://your-deployment.example', autocomplete: 'url', spellcheck: false, disabled: !!r.paired,
       'aria-label': 'Jarvis Relay deployment URL', on: { input: (e) => { ui.relayUrl = e.target.value; } } });
@@ -1168,17 +1172,17 @@
     const connected = r.paired ? el('div', { className: 'relay-state' },
       el('span', { className: `led${r.unlocked ? ' on' : ''}`, 'aria-hidden': 'true' }),
       el('span', {}, r.unlocked ? 'Unlocked · waiting for queued tasks' : 'Paired · locked to new tasks',
-        el('small', { className: 'wrap', textContent: r.working ? 'A queued task is running. Local confirmation prompts remain active.' : r.message || r.url }))) : null;
+        el('small', { className: 'wrap', textContent: `${sessionNote} ${r.working ? 'A queued task is running. Local confirmation prompts remain active.' : r.message || r.url}` }))) : null;
     const controls = r.paired ? [
-      toggle(r.unlocked ? 'Lock Relay' : 'Unlock Relay', r.unlocked ? 'Stop accepting new remote tasks. A task already running will finish.' : 'Start checking the cloud queue. Tasks run only while Jarvis is open and unlocked.', r.unlocked,
-        () => send({ type: 'panel_relay_unlock', on: !r.unlocked }), 'relay-unlock'),
-      r.working ? el('p', { className: 'why wrap', textContent: 'Current task is running; locking stops new tasks but does not cancel this task.' }) : null,
+      toggle(r.unlocked ? 'Lock Relay' : 'Unlock Relay', r.unlocked ? 'Stop accepting new remote tasks. A task already running will finish.' : 'Start checking the cloud queue. The desktop session must also be unlocked.', r.unlocked,
+        () => send({ type: 'panel_relay_unlock', on: !r.unlocked }), 'relay-unlock', !r.unlocked && sessionStatus !== 'unlocked'),
+      r.working ? el('p', { className: 'why wrap', textContent: 'Manually locking stops new tasks; the current task finishes. A computer lock or sleep stops the current remote task too.' }) : null,
       armed('Forget desktop', 'Confirm', 'relay-unpair', 'relayunpair', 'Unpair this desktop and cancel its queued tasks'),
     ] : [
       el('div', { className: 'setting relay-url-row' }, el('span', {}, 'Deployment URL', el('small', { className: 'wrap', textContent: 'The URL of your Vercel Relay deployment.' })), el('span', { className: 'px field' }, url)),
       r.pairing ? code : btn('Pair this computer', () => send({ type: 'panel_relay_pair', url: ui.relayUrl ?? r.url }), { kind: 'primary', k: 'relay-pair', disabled: !(ui.relayUrl ?? r.url)?.trim() }),
     ];
-    return group('Secure Jarvis Relay', 'Pair once. Tasks wait in the cloud until this computer reconnects and you unlock Relay here. Existing local safety confirmations still apply.', null,
+    return group('Secure Jarvis Relay', 'Pair once. The cloud requires a fresh desktop unlock attestation; OS lock or sleep pauses delivery until you unlock Relay again. Existing local permission and safety confirmations still apply.', null,
       connected, ...controls,
       r.error ? el('p', { className: 'setting small bad wrap', textContent: r.error, role: 'status' }) : null);
   }

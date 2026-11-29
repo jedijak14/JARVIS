@@ -9,6 +9,7 @@ import tasks from '../api/tasks.js';
 import chat from '../api/chat.js';
 import artifact from '../api/artifact.js';
 import devicePoll from '../api/device/poll.js';
+import devicePresence from '../api/device/presence.js';
 import deviceHeartbeat from '../api/device/heartbeat.js';
 import deviceAck from '../api/device/ack.js';
 import deviceUnpair from '../api/device/unpair.js';
@@ -45,13 +46,21 @@ function memoryRedis() {
       case 'EVAL': {
         const script = args[0], keyCount = Number(args[1]), keys = args.slice(2, 2 + keyCount), argv = args.slice(2 + keyCount);
         if (script.includes("redis.call('INCR'")) { const n = (counts.get(keys[0]) ?? 0) + 1; counts.set(keys[0], n); return n; }
+        if (script.includes('jarvis-relay:device-presence:v1')) {
+          if (!values.has(keys[1])) return 0;
+          const old = json(values.get(keys[0]));
+          const [state, version, now] = argv.map(String);
+          if (old && Number(version) < Number(old.version)) return -1;
+          if (old && Number(version) === Number(old.version) && state !== old.state) return -1;
+          values.set(keys[0], JSON.stringify({ state, version: Number(version), updatedAt: Number(now) })); return 1;
+        }
         if (script.includes("local raw = redis.call('GET', KEYS[2])")) {
           const pair = json(values.get(keys[1]));
           if (!values.has(keys[0]) || !pair) return 0;
           if (pair.status !== 'pending') return -1;
           if (values.has(keys[2])) return -2;
           pair.status = 'claimed'; pair.ownerId = argv[0]; pair.claimedAt = Number(argv[1]);
-          values.set(keys[2], JSON.stringify({ ownerId: argv[0], tokenHash: pair.deviceTokenHash, name: pair.deviceName, createdAt: Number(argv[1]), lastSeenAt: Number(argv[1]) }));
+          values.set(keys[2], JSON.stringify({ ownerId: argv[0], tokenHash: pair.deviceTokenHash, attestationTokenHash: pair.deviceAttestationTokenHash, name: pair.deviceName, createdAt: Number(argv[1]), lastSeenAt: Number(argv[1]) }));
           const devices = sets.get(keys[3]) ?? new Set(); devices.add(pair.deviceId); sets.set(keys[3], devices);
           values.set(keys[1], JSON.stringify(pair)); values.delete(keys[0]); return 1;
         }
@@ -66,12 +75,14 @@ function memoryRedis() {
             task.status = 'failed'; task.error = 'The paired desktop was removed before this task finished.'; task.updatedAt = Number(now); task.leaseToken = null; task.leaseUntil = null;
             values.set(taskPrefix + id, JSON.stringify(task));
           }
-          values.delete(keys[0]); lists.delete(keys[1]); zsets.delete(keys[2]); sets.get(keys[3])?.delete(deviceId);
+          values.delete(keys[0]); lists.delete(keys[1]); zsets.delete(keys[2]); sets.get(keys[3])?.delete(deviceId); values.delete(keys[4]);
           return 1;
         }
         if (script.includes('local now = tonumber(ARGV[1])')) {
-          const [now, leaseMs, maxTasks, _ttl, deviceId, taskPrefix, maxAttempts, ...tokens] = argv.map((x) => String(x));
+          const [now, leaseMs, maxTasks, _ttl, deviceId, taskPrefix, maxAttempts, presenceLeaseMs, ...tokens] = argv.map((x) => String(x));
           if (!values.has(keys[2])) return JSON.stringify({ revoked: true, tasks: [] });
+          const presence = json(values.get(keys[3]));
+          if (!presence || presence.state !== 'unlocked' || Number(presence.updatedAt) + Number(presenceLeaseMs) <= Number(now) || Number(presence.updatedAt) > Number(now) + 5000) return JSON.stringify({ revoked: false, locked: true, tasks: [] });
           const queue = lists.get(keys[0]) ?? [], inflight = zsets.get(keys[1]) ?? new Map();
           const expired = [...inflight].filter(([, until]) => until <= Number(now)).slice(0, 20);
           for (const [id] of expired) {
@@ -121,12 +132,15 @@ test('one-time pairing, secure session, cloud artifacts, queued task, desktop le
     return new Response(JSON.stringify({ result }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   try {
-    const deviceId = randomBytes(16).toString('hex'), deviceToken = randomBytes(32).toString('base64url');
+    const deviceId = randomBytes(16).toString('hex'), deviceToken = randomBytes(32).toString('base64url'), attestationToken = randomBytes(32).toString('base64url');
+    const legacyStart = response();
+    await pairStart(request('POST', { body: { deviceId, deviceToken, deviceName: 'Legacy desktop' } }), legacyStart);
+    assert.equal(legacyStart.statusCode, 400, 'pairing requires the independent lock-attestation credential');
     const startRes = response();
-    await pairStart(request('POST', { body: { deviceId, deviceToken, deviceName: 'Test desktop' } }), startRes);
+    await pairStart(request('POST', { body: { deviceId, deviceToken, attestationToken, deviceName: 'Test desktop' } }), startRes);
     assert.equal(startRes.statusCode, 201, startRes.body);
     const started = jsonBody(startRes); assert.match(started.code, /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){2}$/);
-    assert.ok(started.pollToken && !startRes.body.includes(deviceToken), 'pair response never echoes the desktop credential');
+    assert.ok(started.pollToken && !startRes.body.includes(deviceToken) && !startRes.body.includes(attestationToken), 'pair response never echoes desktop credentials');
 
     const authRes = response();
     await auth(request('GET', { headers: { origin: 'https://relay.example.test' } }), authRes);
@@ -179,8 +193,30 @@ test('one-time pairing, secure session, cloud artifacts, queued task, desktop le
     assert.equal(taskRes.statusCode, 202); const taskId = jsonBody(taskRes).task.id;
     assert.equal('ownerId' in jsonBody(taskRes).task, false);
     const deviceHeaders = { 'x-jarvis-device-id': deviceId, authorization: `Bearer ${deviceToken}` };
+    const attestedHeaders = { ...deviceHeaders, 'x-jarvis-device-attestation': attestationToken };
+    const pairedDevice = JSON.parse(store.run(['GET', `jarvis-relay:v1:device:${deviceId}`]));
+    assert.equal(pairedDevice.tokenHash.length, 64); assert.notEqual(pairedDevice.tokenHash, deviceToken);
+    assert.equal(pairedDevice.attestationTokenHash.length, 64); assert.notEqual(pairedDevice.attestationTokenHash, attestationToken);
+    const bearerOnlyPoll = response();
+    await devicePoll(request('POST', { body: {}, headers: deviceHeaders }), bearerOnlyPoll);
+    assert.equal(bearerOnlyPoll.statusCode, 401, 'the desktop bearer alone cannot poll without the separate attestation credential');
+    const noPresencePoll = response();
+    await devicePoll(request('POST', { body: {}, headers: attestedHeaders }), noPresencePoll);
+    assert.equal(noPresencePoll.statusCode, 423, 'tasks are not claimable until the desktop publishes a fresh unlocked state');
+    const initialLockedPresence = response();
+    await devicePresence(request('POST', { body: { state: 'locked', version: 0 }, headers: attestedHeaders }), initialLockedPresence);
+    assert.equal(initialLockedPresence.statusCode, 200, 'a newly paired desktop can publish its initial locked state at version zero');
+    const lockedPresencePoll = response();
+    await devicePoll(request('POST', { body: {}, headers: attestedHeaders }), lockedPresencePoll);
+    assert.equal(lockedPresencePoll.statusCode, 423, 'the initial locked state cannot claim queued work');
+    const unlockedPresence = response();
+    await devicePresence(request('POST', { body: { state: 'unlocked', version: 1 }, headers: attestedHeaders }), unlockedPresence);
+    assert.equal(unlockedPresence.statusCode, 200); assert.equal(jsonBody(unlockedPresence).state, 'unlocked');
+    const wrongAttestation = response();
+    await devicePresence(request('POST', { body: { state: 'unlocked', version: 2 }, headers: { ...deviceHeaders, 'x-jarvis-device-attestation': 'wrong' } }), wrongAttestation);
+    assert.equal(wrongAttestation.statusCode, 401, 'a device bearer cannot forge the separate UI-lock assertion');
     const pollRes = response();
-    await devicePoll(request('POST', { body: {}, headers: deviceHeaders }), pollRes);
+    await devicePoll(request('POST', { body: {}, headers: attestedHeaders }), pollRes);
     assert.equal(pollRes.statusCode, 200); const leased = jsonBody(pollRes).tasks[0];
     assert.equal(leased.id, taskId); assert.equal(leased.prompt, 'Check the report on my desktop.'); assert.ok(leased.leaseToken);
     const wrongHeartbeat = response();
@@ -201,6 +237,25 @@ test('one-time pairing, secure session, cloud artifacts, queued task, desktop le
     assert.equal(jsonBody(tasksRes).tasks[0].status, 'completed');
     assert.equal(jsonBody(tasksRes).tasks[0].result, 'Checked locally.');
 
+    const lockRes = response();
+    await devicePresence(request('POST', { body: { state: 'locked', version: 2 }, headers: attestedHeaders }), lockRes);
+    assert.equal(lockRes.statusCode, 200);
+    const lockedPoll = response();
+    await devicePoll(request('POST', { body: {}, headers: attestedHeaders }), lockedPoll);
+    assert.equal(lockedPoll.statusCode, 423, 'the cloud refuses polls after the desktop attests that it is locked');
+    const unlockAgain = response();
+    await devicePresence(request('POST', { body: { state: 'unlocked', version: 3 }, headers: attestedHeaders }), unlockAgain);
+    assert.equal(unlockAgain.statusCode, 200);
+    const presenceKey = `jarvis-relay:v1:device-presence:${deviceId}`;
+    const stalePresence = JSON.parse(store.run(['GET', presenceKey])); stalePresence.updatedAt = Date.now() - 21_000;
+    store.run(['SET', presenceKey, JSON.stringify(stalePresence)]);
+    const expiredPoll = response();
+    await devicePoll(request('POST', { body: {}, headers: attestedHeaders }), expiredPoll);
+    assert.equal(expiredPoll.statusCode, 423, 'the cloud fails closed after the 30-second unlock lease expires');
+    const staleTransition = response();
+    await devicePresence(request('POST', { body: { state: 'locked', version: 2 }, headers: attestedHeaders }), staleTransition);
+    assert.equal(staleTransition.statusCode, 409, 'an out-of-order old lock-state update cannot overwrite a newer state');
+
     const queuedRes = response();
     await tasks(request('POST', { body: { prompt: 'This should be cancelled on unpair.' }, headers: { origin: 'https://relay.example.test', cookie } }), queuedRes);
     assert.equal(queuedRes.statusCode, 202); const queuedTaskId = jsonBody(queuedRes).task.id;
@@ -208,6 +263,7 @@ test('one-time pairing, secure session, cloud artifacts, queued task, desktop le
     const unpairRes = response();
     await deviceUnpair(request('POST', { body: {}, headers: deviceHeaders }), unpairRes);
     assert.equal(unpairRes.statusCode, 200);
+    assert.equal(store.run(['GET', presenceKey]), null, 'unpair removes the server-side unlock lease');
     const cancelled = JSON.parse(store.run(['GET', `jarvis-relay:v1:task:${queuedTaskId}`]));
     assert.equal(cancelled.status, 'failed', 'unpair atomically cancels tasks still queued in the cloud');
     const authAfterRes = response();
