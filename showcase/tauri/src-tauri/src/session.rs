@@ -6,7 +6,7 @@ use std::ffi::c_void;
 #[cfg(target_os = "macos")]
 use std::ffi::CString;
 #[cfg(target_os = "linux")]
-use std::process::Command;
+use std::process::Command as ProcessCommand;
 use std::time::{Instant, SystemTime};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -166,7 +166,7 @@ fn platform_locked() -> Option<bool> {
     if session.is_empty() || session.len() > 128 {
         return None;
     }
-    let output = Command::new("loginctl")
+    let output = ProcessCommand::new("loginctl")
         .args(["show-session", &session, "--property=LockedHint", "--value"])
         .stdin(Stdio::null())
         .output()

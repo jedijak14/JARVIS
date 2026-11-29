@@ -371,6 +371,9 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(menuBranch, /localCall\.hangUp\('switch'\); geminiCall\.hangUp\('switch'\)[^]*saveConfig\(\)/, 'hangs up before saving the new mode');
   assert.match(menuBranch, /voiceConfig\(\)/);
   assert.match(src, /m\.type === 'system_session'\) \{ handleRelaySystemState\(m\)\.catch\(\(\) => \{\}\); \}/, 'the native session observer updates Relay lock state');
+  assert.match(src, /if \(activeRemoteTask\) controller\?\.abort\(\)/, 'OS lock or sleep aborts a running remote task');
+  const remoteQueue = src.slice(src.indexOf('function enqueue('), src.indexOf('// The welcome tour'));
+  assert.match(remoteQueue, /remoteTask && !canPollRelay\(\{ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked \}\)[^]*return;[^]*if \(remoteTask\) activeRemoteTask = remoteTask/, 'rechecks both unlock gates immediately before a queued task starts');
   assert.match(src, /m\.type === 'system_sleep'\) \{ handleRelaySystemState\(\{ locked: true, available: true, reason: 'sleep' \}\)\.catch\(\(\) => \{\}\); localCall\.hangUp\('sleep'\); geminiCall\.hangUp\('sleep'\); \}/, 'sleep locks Relay and ends local live calls');
   assert.match(src, /localCall\.hangUp\('quit'\); geminiCall\.hangUp\('quit'\)/);
   assert.match(src, /type: 'voice_config',[^\n]*live: voiceModeOf\(config\) === 'live'/);

@@ -1659,8 +1659,16 @@ function enqueue(text, { interrupt = false, image = null, note = '', byVoice = f
   if (interrupt && busy) interruptQuietly('new request');
   queued++;
   running = running.then(async () => {
-    if (remoteTask) activeRemoteTask = remoteTask;
-    try { await prompt(text, image, note, byVoice, news, listenAfter); }
+    try {
+      if (remoteTask && !canPollRelay({ paired: !!relayDevice, unlocked: relayUnlocked, sessionLocked: relayOsLocked })) {
+        lastFailed = true;
+        lastReply = 'The desktop locked before this task started, so it was not run. Unlock Relay and queue it again when ready.';
+        relayLastMessage = 'A queued task was not started because the desktop session locked.';
+        return;
+      }
+      if (remoteTask) activeRemoteTask = remoteTask;
+      await prompt(text, image, note, byVoice, news, listenAfter);
+    }
     catch (e) { console.error('prompt', e); if (remoteTask) { lastFailed = true; lastReply = 'The queued task did not finish. Check Jarvis on the desktop.'; } }
     finally {
       if (remoteTask) {
